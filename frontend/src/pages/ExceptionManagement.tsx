@@ -1,15 +1,78 @@
-import { ModuleStubPage } from "@/pages/ModuleStubPage";
+import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
+import { useExceptionsQuery, useResolveExceptionMutation } from "@/api/queries";
+import { useAuth } from "@/context/AuthContext";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DisabledButton } from "@/components/ui/DisabledButton";
+import { getPermissionLabel, getRoleLabel } from "@/lib/permissions";
 
 export function ExceptionManagement() {
+  const { user } = useAuth();
+  const { data, isLoading, isError, refetch } = useExceptionsQuery();
+  const resolve = useResolveExceptionMutation();
+  const canResolve = user
+    ? user.role === "OPERATIONS_ADMIN" || user.role === "INSPECTOR"
+    : false;
+
+  if (isLoading) return <p className="text-sm text-slate-500">Loading exception queue...</p>;
+  if (isError) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Unable to load exceptions</CardTitle></CardHeader>
+        <CardContent><Button onClick={() => refetch()}><RefreshCw className="h-4 w-4" />Retry</Button></CardContent>
+      </Card>
+    );
+  }
+
   return (
-    <ModuleStubPage
-      title="Exception Management"
-      phaseLabel="Under Development"
-      description="Staff escalation queue for policy blocks, missing confirmations, connector faults, and verification mismatches."
-      plannedCapabilities={[
-        "All 8 exception categories: missing vacancy, invalid events, restrictions, resource unavailability, missing inspection, failed writes, verification mismatch, duplicate events",
-        "Staff escalation triage and safe manual reconciliation actions",
-      ]}
-    />
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-semibold text-slate-900">Exception Management</h1>
+        <p className="mt-1 text-sm text-slate-600">Cases requiring staff review. Resolving here does not make a bed ready.</p>
+      </div>
+      {resolve.isError && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{resolve.error.message}</p>}
+      <Card>
+        <CardHeader>
+          <CardTitle>Staff Escalation Queue ({data?.length ?? 0})</CardTitle>
+          <CardDescription>Safety blocks and failed verification actions</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {!data?.length ? (
+            <div className="rounded-lg border border-dashed border-slate-200 p-8 text-center">
+              <CheckCircle2 className="mx-auto h-6 w-6 text-emerald-600" />
+              <p className="mt-2 text-sm text-slate-600">No cases require staff escalation.</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {data.map((item) => (
+                <div key={item.id} className="rounded-lg border border-rose-200 bg-rose-50/40 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 text-rose-600" />
+                        <p className="text-sm font-semibold text-slate-900">{item.case_number} · {item.bed_code}</p>
+                      </div>
+                      <Badge variant="rose" className="mt-2">{item.exception_type ?? "STAFF REVIEW"}</Badge>
+                      <p className="mt-2 text-sm text-slate-700">{item.exception_reason}</p>
+                      <p className="mt-1 text-xs text-slate-500">Correlation: {item.correlation_id}</p>
+                    </div>
+                    {canResolve ? (
+                      <Button size="sm" variant="secondary" disabled={resolve.isPending} onClick={() => resolve.mutate(item.id)}>
+                        Record staff review
+                      </Button>
+                    ) : (
+                      <DisabledButton requiredPermission={getPermissionLabel("MODIFY_RECORDS")} requiredRole={getRoleLabel("OPERATIONS_ADMIN")} size="sm" variant="secondary">
+                        Record staff review
+                      </DisabledButton>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
   );
 }

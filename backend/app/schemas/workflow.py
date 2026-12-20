@@ -104,6 +104,7 @@ class BedResult(BaseModel):
     ward_id: str
     ward_code: str
     ward_name: str
+    ward_type: str = "GENERAL"
     room_number: str
     occupancy_state: str
     vacancy_confirmed: bool

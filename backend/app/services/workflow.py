@@ -15,6 +15,7 @@ from app.db.models import (
     AuditLog,
     Bed,
     Inspection,
+    SystemControl,
     WorkflowCase,
     WorkflowEvent,
     WorkOrder,
@@ -133,7 +134,10 @@ def process_event(
         db.commit()
         return case, None, False
 
-    if settings.kill_switch_enabled or settings.queue_paused:
+    control = db.get(SystemControl, "demo-control")
+    stopped = control.kill_switch_enabled if control else settings.kill_switch_enabled
+    paused = control.queue_paused if control else settings.queue_paused
+    if stopped or paused:
         case.current_state = "ESCALATED"
         case.exception_type = "AUTOMATION_PAUSED"
         case.exception_reason = "Automated work is paused; staff must review this vacancy."
@@ -341,7 +345,10 @@ def approve_readiness(
         return case, bed, False
 
     settings = get_settings()
-    if settings.kill_switch_enabled or settings.queue_paused:
+    control = db.get(SystemControl, "demo-control")
+    paused = control.queue_paused if control else settings.queue_paused
+    stopped = control.kill_switch_enabled if control else settings.kill_switch_enabled
+    if stopped or paused:
         raise HTTPException(
             status_code=423,
             detail="Bed updates are paused. Ask an administrator to resume automation.",

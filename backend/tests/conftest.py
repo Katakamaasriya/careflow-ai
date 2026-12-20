@@ -65,6 +65,18 @@ def client() -> Generator[TestClient, None, None]:
                     vacancy_confirmed=False,
                     restriction_status="NONE",
                 ),
+                Bed(
+                    id="bed-4",
+                    bed_code="BED-MED-201",
+                    ward_id="ward-demo-1",
+                    ward_code="MED-4A",
+                    ward_name="Medical Ward 4A",
+                    ward_type="GENERAL",
+                    room_number="201",
+                    occupancy_state="OCCUPIED",
+                    vacancy_confirmed=False,
+                    restriction_status="NONE",
+                ),
             ]
         )
         db.add_all(

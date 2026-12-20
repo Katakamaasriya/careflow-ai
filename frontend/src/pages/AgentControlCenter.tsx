@@ -7,7 +7,14 @@ import {
   Pause,
   ShieldAlert,
 } from "lucide-react";
-import { useAgentsQuery, useWorkflowCasesQuery, useAgentActivityQuery } from "@/api/queries";
+import {
+  useAgentsQuery,
+  useWorkflowCasesQuery,
+  useAgentActivityQuery,
+  useResetDemoMutation,
+  useSystemControlsQuery,
+  useUpdateSystemControlsMutation,
+} from "@/api/queries";
 import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +43,9 @@ export function AgentControlCenter() {
   const { data: agents, isLoading: agentsLoading } = useAgentsQuery();
   const { data: cases, isLoading: casesLoading } = useWorkflowCasesQuery();
   const { data: activity, isLoading: activityLoading } = useAgentActivityQuery();
+  const systemControls = useSystemControlsQuery();
+  const updateControls = useUpdateSystemControlsMutation();
+  const resetDemo = useResetDemoMutation();
 
   if (!user) {
     return null;
@@ -228,14 +238,26 @@ export function AgentControlCenter() {
             <div className="rounded-lg border border-slate-200 p-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-slate-900">Kill Switch</span>
-                <Badge variant="emerald">Disabled</Badge>
+                <Badge variant={systemControls.data?.kill_switch_enabled ? "rose" : "emerald"}>
+                  {systemControls.data?.kill_switch_enabled ? "Enabled" : "Disabled"}
+                </Badge>
               </div>
               <p className="text-xs text-slate-600 mb-3">
                 When enabled, stops all new workflow execution. Existing cases continue to safe states.
               </p>
               {canToggleKillSwitch ? (
-                <Button variant="secondary" size="sm" className="text-xs">
-                  Enable Kill Switch
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-xs"
+                  disabled={updateControls.isPending}
+                  onClick={() =>
+                    updateControls.mutate({
+                      kill_switch_enabled: !systemControls.data?.kill_switch_enabled,
+                    })
+                  }
+                >
+                  {systemControls.data?.kill_switch_enabled ? "Disable Kill Switch" : "Enable Kill Switch"}
                 </Button>
               ) : (
                 <DisabledButton
@@ -252,14 +274,26 @@ export function AgentControlCenter() {
             <div className="rounded-lg border border-slate-200 p-4">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm font-medium text-slate-900">Queue Pause</span>
-                <Badge variant="emerald">Running</Badge>
+                <Badge variant={systemControls.data?.queue_paused ? "amber" : "emerald"}>
+                  {systemControls.data?.queue_paused ? "Paused" : "Running"}
+                </Badge>
               </div>
               <p className="text-xs text-slate-600 mb-3">
                 When paused, holds new events in the queue without processing. Existing work continues.
               </p>
               {canPauseQueue ? (
-                <Button variant="secondary" size="sm" className="text-xs">
-                  Pause Queue
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-xs"
+                  disabled={updateControls.isPending}
+                  onClick={() =>
+                    updateControls.mutate({
+                      queue_paused: !systemControls.data?.queue_paused,
+                    })
+                  }
+                >
+                  {systemControls.data?.queue_paused ? "Resume Queue" : "Pause Queue"}
                 </Button>
               ) : (
                 <DisabledButton
@@ -274,6 +308,34 @@ export function AgentControlCenter() {
               )}
             </div>
           </div>
+          {(canToggleKillSwitch || canPauseQueue) && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div>
+                <p className="text-sm font-medium text-slate-900">Repeatable demo data</p>
+                <p className="text-xs text-slate-600">Reset 16 synthetic beds and 4 wards without changing app configuration.</p>
+              </div>
+              {canToggleKillSwitch ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={resetDemo.isPending}
+                  onClick={() => resetDemo.mutate()}
+                >
+                  {resetDemo.isPending ? "Resetting..." : "Reset Demo Data"}
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {resetDemo.isSuccess && (
+            <p role="status" className="mt-3 text-xs text-emerald-700">
+              Demo reset complete: {resetDemo.data.beds} beds across {resetDemo.data.wards} wards.
+            </p>
+          )}
+          {updateControls.isError && (
+            <p role="alert" className="mt-3 text-xs text-rose-700">
+              {updateControls.error.message}
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

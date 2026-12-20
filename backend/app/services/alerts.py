@@ -74,9 +74,7 @@ def acknowledge_alert(db: Session, alert_id: str, actor: DemoActor) -> Alert:
     return alert
 
 
-def resolve_alert(
-    db: Session, alert_id: str, resolution_notes: str, actor: DemoActor
-) -> Alert:
+def resolve_alert(db: Session, alert_id: str, resolution_notes: str, actor: DemoActor) -> Alert:
     if len(resolution_notes.strip()) < 3:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

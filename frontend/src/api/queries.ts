@@ -11,6 +11,18 @@ import type { WorkOrder, WorkOrderFilters } from "@/types/workOrders";
 import type { Agent, WorkflowCase, AgentActivity } from "@/types/agents";
 import type { Alert, AlertFilters } from "@/types/alerts";
 
+export interface WardSummary {
+  id: string;
+  code: string;
+  name: string;
+  ward_type: "GENERAL" | "SPECIAL" | "ICU" | "SEMI_PRIVATE";
+  floor: string;
+  department: string;
+  total_beds: number;
+  occupied_beds: number;
+  ready_beds: number;
+}
+
 interface TurnoverEventInput {
   event_id: string;
   source: "mock_bed_mgmt";
@@ -69,6 +81,11 @@ function useRefreshWorkflowData() {
       queryClient.invalidateQueries({ queryKey: ["workflow-cases"] }),
       queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
       queryClient.invalidateQueries({ queryKey: ["inspections"] }),
+      queryClient.invalidateQueries({ queryKey: ["wards"] }),
+      queryClient.invalidateQueries({ queryKey: ["exceptions"] }),
+      queryClient.invalidateQueries({ queryKey: ["agents"] }),
+      queryClient.invalidateQueries({ queryKey: ["agent-activity"] }),
+      queryClient.invalidateQueries({ queryKey: ["audit-logs"] }),
     ]);
 }
 
@@ -177,6 +194,12 @@ export function useBedsQuery(filters?: BedFilters) {
         if (filters?.ward_code) {
           filtered = filtered.filter((b) => b.ward_code === filters.ward_code);
         }
+        if (filters?.ward_type) {
+          filtered = filtered.filter(
+            (b) =>
+              (b.ward_type ?? (b.ward_code === "MED-4A" ? "GENERAL" : b.ward_code === "ISO-5D" ? "SPECIAL" : b.ward_code === "ICU-3A" ? "ICU" : "SEMI_PRIVATE")) === filters.ward_type
+          );
+        }
         if (filters?.occupancy_state) {
           filtered = filtered.filter((b) => b.occupancy_state === filters.occupancy_state);
         }
@@ -199,6 +222,30 @@ export function useBedsQuery(filters?: BedFilters) {
       }
     },
     staleTime: 30_000,
+  });
+}
+
+export function useWardsQuery() {
+  return useQuery<WardSummary[]>({
+    queryKey: ["wards"],
+    queryFn: async () => {
+      const { data } = await apiClient.get<WardSummary[]>("/wards");
+      return data;
+    },
+    staleTime: 30_000,
+  });
+}
+
+export function useConfirmVacancyMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async (bedId: string) => {
+      const { data } = await apiClient.patch<Bed>(`/beds/${bedId}/confirm-vacancy`, {
+        confirmed: true,
+      });
+      return data;
+    },
+    onSuccess: refresh,
   });
 }
 
@@ -342,5 +389,136 @@ export function useResolveAlertMutation() {
       return data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["alerts"] }),
+  });
+}
+
+export interface SystemControls {
+  kill_switch_enabled: boolean;
+  queue_paused: boolean;
+  updated_by: string | null;
+}
+
+export function useSystemControlsQuery() {
+  return useQuery<SystemControls>({
+    queryKey: ["system-controls"],
+    queryFn: async () => {
+      const { data } = await apiClient.get<SystemControls>("/system/controls");
+      return data;
+    },
+  });
+}
+
+export function useUpdateSystemControlsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (update: Partial<SystemControls>) => {
+      const { data } = await apiClient.patch<SystemControls>("/system/controls", update);
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["system-controls"] }),
+  });
+}
+
+export interface ExceptionResult {
+  id: string;
+  case_number: string;
+  bed_code: string;
+  current_state: string;
+  exception_type: string | null;
+  exception_reason: string | null;
+  correlation_id: string;
+  updated_at: string;
+}
+
+export function useExceptionsQuery() {
+  return useQuery<ExceptionResult[]>({
+    queryKey: ["exceptions"],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ExceptionResult[]>("/exceptions");
+      return data;
+    },
+  });
+}
+
+export function useResolveExceptionMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (caseId: string) => {
+      const { data } = await apiClient.post<{ id: string }>(
+        `/exceptions/${caseId}/resolve`
+      );
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["exceptions"] });
+      queryClient.invalidateQueries({ queryKey: ["workflow-cases"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["audit-logs"] });
+    },
+  });
+}
+
+export interface AuditEntry {
+  id: number;
+  case_id: string | null;
+  correlation_id: string;
+  actor: string;
+  actor_role: string;
+  action: string;
+  from_state: string | null;
+  to_state: string | null;
+  policy_version: string;
+  details: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export function useAuditLogsQuery(search?: string) {
+  return useQuery<AuditEntry[]>({
+    queryKey: ["audit-logs", search],
+    queryFn: async () => {
+      const { data } = await apiClient.get<AuditEntry[]>("/audit-logs");
+      if (!search) return data;
+      const term = search.toLowerCase();
+      return data.filter((row) =>
+        [
+          row.action,
+          row.actor,
+          row.actor_role,
+          row.correlation_id,
+          row.case_id,
+        ].some((value) => String(value ?? "").toLowerCase().includes(term))
+      );
+    },
+  });
+}
+
+export function useResetDemoMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const { data } = await apiClient.post<{ reset: boolean; beds: number; wards: number }>(
+        "/demo/reset"
+      );
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries();
+    },
+  });
+}
+
+export function useConnectorSimulationMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      mode: "healthy" | "verification_mismatch" | "connector_failure"
+    ) => {
+      const { data } = await apiClient.post<{ mode: string }>(
+        "/connectors/bed-management/simulate",
+        { mode }
+      );
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["audit-logs"] }),
   });
 }

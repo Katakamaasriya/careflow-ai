@@ -6,7 +6,12 @@ import {
   XCircle,
   AlertTriangle,
 } from "lucide-react";
-import { useCreateTurnoverMutation, useBedsQuery } from "@/api/queries";
+import {
+  useConfirmVacancyMutation,
+  useCreateTurnoverMutation,
+  useBedsQuery,
+  useWardsQuery,
+} from "@/api/queries";
 import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +23,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import type { Bed, OccupancyState, RestrictionStatus, CleaningStatus, InspectionStatus, ReadinessStatus } from "@/types/beds";
+import type { Bed, OccupancyState, RestrictionStatus, CleaningStatus, InspectionStatus, ReadinessStatus, WardType } from "@/types/beds";
 import { getPermissionLabel, getRoleLabel, hasPermission } from "@/lib/permissions";
 
 const OCCUPANCY_VARIANT_MAP: Record<OccupancyState, "neutral" | "teal" | "emerald" | "amber"> = {
@@ -57,8 +62,11 @@ const READINESS_VARIANT_MAP: Record<ReadinessStatus, "neutral" | "rose" | "emera
 export function BedManagement() {
   const { user } = useAuth();
   const createTurnover = useCreateTurnoverMutation();
+  const confirmVacancy = useConfirmVacancyMutation();
+  const wardsQuery = useWardsQuery();
   const [searchTerm, setSearchTerm] = useState("");
   const [wardFilter, setWardFilter] = useState<string>("");
+  const [wardTypeFilter, setWardTypeFilter] = useState<string>("");
   const [occupancyFilter, setOccupancyFilter] = useState<string>("");
   const [restrictionFilter, setRestrictionFilter] = useState<string>("");
   const [readinessFilter, setReadinessFilter] = useState<string>("");
@@ -67,10 +75,14 @@ export function BedManagement() {
   const canStartTurnover = user
     ? hasPermission(user.role, "CREATE_WORK_ORDER")
     : false;
+  const canConfirmVacancy = user
+    ? hasPermission(user.role, "CHANGE_BED_OCCUPANCY")
+    : false;
 
   const { data: beds, isLoading, isError } = useBedsQuery({
     search: searchTerm || undefined,
     ward_code: wardFilter || undefined,
+    ward_type: (wardTypeFilter as WardType) || undefined,
     occupancy_state: (occupancyFilter as OccupancyState) || undefined,
     restriction_status: (restrictionFilter as RestrictionStatus) || undefined,
     readiness_status: (readinessFilter as ReadinessStatus) || undefined,
@@ -118,6 +130,29 @@ export function BedManagement() {
         </div>
       </div>
 
+      {wardsQuery.data && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {wardsQuery.data.map((ward) => (
+            <Card key={ward.id}>
+              <CardContent className="p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">{ward.name}</p>
+                    <p className="text-xs text-slate-500">{ward.code} · Floor {ward.floor}</p>
+                  </div>
+                  <Badge variant="navy">{ward.ward_type.replace("_", "-")}</Badge>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
+                  <div><p className="font-semibold">{ward.total_beds}</p><p className="text-slate-500">Beds</p></div>
+                  <div><p className="font-semibold">{ward.occupied_beds}</p><p className="text-slate-500">Occupied</p></div>
+                  <div><p className="font-semibold text-emerald-700">{ward.ready_beds}</p><p className="text-slate-500">Ready</p></div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
       {actionMessage && (
         <p role="status" className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900">
           {actionMessage}
@@ -137,7 +172,7 @@ export function BedManagement() {
           <CardDescription>Filter beds by ward, occupancy, restriction, or readiness status</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
@@ -159,6 +194,17 @@ export function BedManagement() {
                   {ward}
                 </option>
               ))}
+            </select>
+            <select
+              value={wardTypeFilter}
+              onChange={(e) => setWardTypeFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
+            >
+              <option value="">All Ward Types</option>
+              <option value="GENERAL">General Ward</option>
+              <option value="SPECIAL">Special Ward</option>
+              <option value="ICU">ICU</option>
+              <option value="SEMI_PRIVATE">Semi-Private Ward</option>
             </select>
             <select
               value={occupancyFilter}
@@ -358,6 +404,41 @@ export function BedManagement() {
                   )}
                 </div>
               </div>
+
+              {selectedBed.occupancy_state === "OCCUPIED" && !selectedBed.vacancy_confirmed && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                  <p className="text-sm font-medium text-amber-900">Confirm this bed is physically vacant</p>
+                  <p className="text-xs text-amber-800 mt-1 mb-3">
+                    Do this only after the bed has been checked and is free from an active restriction.
+                  </p>
+                  {canConfirmVacancy ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={confirmVacancy.isPending}
+                      onClick={() => {
+                        confirmVacancy.mutate(selectedBed.id, {
+                          onSuccess: (bed) => {
+                            setSelectedBed(bed);
+                            setActionMessage(`Physical vacancy confirmed for ${bed.bed_code}.`);
+                          },
+                        });
+                      }}
+                    >
+                      {confirmVacancy.isPending ? "Confirming..." : "Confirm physical vacancy"}
+                    </Button>
+                  ) : (
+                    <DisabledButton
+                      requiredPermission={getPermissionLabel("CHANGE_BED_OCCUPANCY")}
+                      requiredRole={getRoleLabel("BED_COORDINATOR")}
+                      size="sm"
+                      variant="primary"
+                    >
+                      Confirm physical vacancy
+                    </DisabledButton>
+                  )}
+                </div>
+              )}
 
               {selectedBed.active_case_id && (
                 <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-3">

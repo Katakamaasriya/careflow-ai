@@ -123,6 +123,8 @@ npm test
 4. Sign in as Inspector, open **Inspection & Bed Approval**, record checklist notes, and save the inspection.
 5. Approve the readiness update. The mock bed connector is read back before the case is marked verified.
 
+The live demo reset is available in **AI Agent Control Center → Repeatable demo data** for Operations Admin. The reset restores 16 synthetic beds across 4 wards and clears workflow/alert history without changing project configuration.
+
 On **Alerts & Notifications**, staff with permission can acknowledge a new alert. Inspectors and Operations Admins can resolve an acknowledged alert after entering a short note. Both actions are recorded in the audit log. The seeded demo alerts show an active restriction and an unconfirmed vacancy; neither should be bypassed to start cleaning.
 
 The Operations Admin can simulate a bed-connector failure or verification mismatch through `POST /api/v1/connectors/bed-management/simulate` in the local API docs at `http://localhost:8000/docs`. All records and sample beds are synthetic; use demonstration-only inspection notes and never enter patient details. PostgreSQL must be running before applying migrations or starting the backend.
