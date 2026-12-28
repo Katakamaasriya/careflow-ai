@@ -1,5 +1,5 @@
 export type CleaningCategory = "STANDARD_TERMINAL" | "ISOLATION_DEEP_CLEAN" | "STAT_TURNOVER";
-export type WorkOrderStatus = "PENDING" | "ASSIGNED" | "IN_PROGRESS" | "COMPLETED" | "DELAYED" | "CANCELLED";
+export type WorkOrderStatus = "PENDING" | "ASSIGNED" | "IN_PROGRESS" | "COMPLETED" | "REWORK_REQUIRED" | "DELAYED" | "CANCELLED";
 export type SlaStatus = "ON_TRACK" | "AT_RISK" | "BREACHED";
 
 export interface HousekeepingAssignment {

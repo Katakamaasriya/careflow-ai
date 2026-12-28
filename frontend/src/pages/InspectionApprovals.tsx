@@ -22,7 +22,7 @@ import { getPermissionLabel, getRoleLabel, hasPermission } from "@/lib/permissio
 
 export function InspectionApprovals() {
   const { user } = useAuth();
-  const workOrders = useWorkOrdersQuery({ status: "COMPLETED" });
+  const workOrders = useWorkOrdersQuery();
   const inspections = useInspectionsQuery();
   const cases = useWorkflowCasesQuery();
   const submitInspection = useSubmitInspectionMutation();
@@ -58,7 +58,9 @@ export function InspectionApprovals() {
     );
   }
 
-  const completedOrders = workOrders.data;
+  const completedOrders = workOrders.data.filter(
+    (order) => order.status === "COMPLETED" || order.status === "REWORK_REQUIRED"
+  );
 
   return (
     <div className="space-y-6">
@@ -97,9 +99,28 @@ export function InspectionApprovals() {
         </Card>
       ) : (
         completedOrders.map((order) => {
-          const inspection = inspections.data.find(
-            (item) => item.work_order_id === order.id
-          );
+          const orderInspections = inspections.data
+            .filter((item) => item.work_order_id === order.id)
+            .sort(
+              (a, b) =>
+                new Date(b.inspected_at).getTime() -
+                new Date(a.inspected_at).getTime()
+            );
+          const completedAtMs = order.completed_at
+            ? new Date(order.completed_at).getTime()
+            : null;
+          const inspection =
+            order.status === "REWORK_REQUIRED"
+              ? orderInspections[0]
+              : orderInspections.find(
+                  (item) =>
+                    completedAtMs === null ||
+                    new Date(item.inspected_at).getTime() >= completedAtMs
+                );
+          const previousFailedInspection =
+            order.status === "COMPLETED" && !inspection
+              ? orderInspections.find((item) => !item.checklist_passed)
+              : undefined;
           const workflowCase = cases.data.find((item) => item.id === order.case_id);
           const checklist = checklists[order.id] ?? { passed: false, notes: "" };
 
@@ -139,9 +160,20 @@ export function InspectionApprovals() {
                       Recorded by {inspection.inspector_id} ·{" "}
                       {new Date(inspection.inspected_at).toLocaleString()}
                     </p>
+                    {order.status === "REWORK_REQUIRED" && (
+                      <p className="text-xs text-amber-800">
+                        Corrective cleaning must be completed before recording a new inspection.
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">
+                    {previousFailedInspection && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                        Previous inspection failed ({new Date(previousFailedInspection.inspected_at).toLocaleString()}):{" "}
+                        {previousFailedInspection.evidence_notes}
+                      </div>
+                    )}
                     <label className="block text-sm font-medium text-slate-700">
                       Inspection notes
                       <textarea
@@ -154,12 +186,12 @@ export function InspectionApprovals() {
                         }
                         rows={3}
                         maxLength={2000}
-                        placeholder="Describe the synthetic checklist result."
+                        placeholder="Describe the checklist result without patient details."
                         className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
                       />
                     </label>
                     <p className="text-xs text-amber-800">
-                      Demonstration data only. Do not enter patient names or patient details.
+                      Do not enter patient identifiers or clinical details.
                     </p>
                     <label className="flex items-center gap-2 text-sm text-slate-700">
                       <input

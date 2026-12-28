@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
 import { useExceptionsQuery, useResolveExceptionMutation } from "@/api/queries";
 import { useAuth } from "@/context/AuthContext";
@@ -5,15 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DisabledButton } from "@/components/ui/DisabledButton";
-import { getPermissionLabel, getRoleLabel } from "@/lib/permissions";
+import { getPermissionLabel, hasPermission } from "@/lib/permissions";
 
 export function ExceptionManagement() {
+  const [resolutionNotes, setResolutionNotes] = useState<Record<string, string>>({});
   const { user } = useAuth();
   const { data, isLoading, isError, refetch } = useExceptionsQuery();
   const resolve = useResolveExceptionMutation();
-  const canResolve = user
-    ? user.role === "OPERATIONS_ADMIN" || user.role === "INSPECTOR"
-    : false;
+  const canResolve = user ? hasPermission(user.role, "RESOLVE_EXCEPTION") : false;
 
   if (isLoading) return <p className="text-sm text-slate-500">Loading exception queue...</p>;
   if (isError) {
@@ -58,12 +58,40 @@ export function ExceptionManagement() {
                       <p className="mt-1 text-xs text-slate-500">Correlation: {item.correlation_id}</p>
                     </div>
                     {canResolve ? (
-                      <Button size="sm" variant="secondary" disabled={resolve.isPending} onClick={() => resolve.mutate(item.id)}>
-                        Record staff review
-                      </Button>
+                      <div className="w-full max-w-sm space-y-2">
+                        <label className="block text-xs font-medium text-slate-700" htmlFor={`resolution-${item.id}`}>
+                          Resolution note
+                        </label>
+                        <textarea
+                          id={`resolution-${item.id}`}
+                          className="w-full rounded-md border border-slate-300 bg-white p-2 text-sm"
+                          rows={2}
+                          maxLength={1000}
+                          value={resolutionNotes[item.id] ?? ""}
+                          onChange={(event) =>
+                            setResolutionNotes((current) => ({
+                              ...current,
+                              [item.id]: event.target.value,
+                            }))
+                          }
+                        />
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={resolve.isPending || (resolutionNotes[item.id] ?? "").trim().length < 3}
+                          onClick={() =>
+                            resolve.mutate({
+                              caseId: item.id,
+                              resolutionNotes: resolutionNotes[item.id] ?? "",
+                            })
+                          }
+                        >
+                          Resolve after review
+                        </Button>
+                      </div>
                     ) : (
-                      <DisabledButton requiredPermission={getPermissionLabel("MODIFY_RECORDS")} requiredRole={getRoleLabel("OPERATIONS_ADMIN")} size="sm" variant="secondary">
-                        Record staff review
+                      <DisabledButton requiredPermission={getPermissionLabel("RESOLVE_EXCEPTION")} requiredRole="Inspector or Operations Admin" size="sm" variant="secondary">
+                        Resolve after review
                       </DisabledButton>
                     )}
                   </div>

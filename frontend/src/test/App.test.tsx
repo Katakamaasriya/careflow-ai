@@ -8,6 +8,66 @@ import { AppRoutes } from "@/App";
 import { AuthProvider } from "@/context/AuthContext";
 import { SYNTHETIC_ALERTS } from "@/data/syntheticAlerts";
 import { SYNTHETIC_BEDS } from "@/data/syntheticBeds";
+import { SYNTHETIC_WORK_ORDERS } from "@/data/syntheticWorkOrders";
+
+function mockOperationalApi(overrides: Record<string, unknown> = {}) {
+  const responses: Record<string, unknown> = {
+    "/dashboard/summary": {
+      is_demonstration_data: true,
+      data_source_mode: "live_api",
+      policy_version: "healthflow-policy-v1.0.0",
+      kpis: {
+        total_beds: SYNTHETIC_BEDS.length,
+        occupied_beds: 4,
+        confirmed_vacant_beds: 8,
+        cleaning_pending: 1,
+        cleaning_in_progress: 1,
+        awaiting_inspection: 1,
+        verified_ready_beds: 2,
+        open_exceptions: 1,
+        median_vacancy_to_ready_minutes: 0,
+        housekeeping_sla_compliance_pct: 100,
+      },
+      pipeline_stages: [],
+      turnover_trends: [],
+      recent_activity: [],
+    },
+    "/beds": SYNTHETIC_BEDS,
+    "/wards": [],
+    "/work-orders": SYNTHETIC_WORK_ORDERS,
+    "/cases": [],
+    "/inspections": [],
+    "/alerts": SYNTHETIC_ALERTS,
+    "/agents": [],
+    "/agents/activity": [],
+    "/exceptions": [],
+    "/audit-logs": [],
+    "/system/controls": {
+      kill_switch_enabled: false,
+      queue_paused: false,
+      updated_by: null,
+    },
+    "/health": {
+      status: "ok",
+      app_name: "CareFlow AI",
+      environment: "test",
+      llm_provider: "mock",
+      policy_version: "healthflow-policy-v1.0.0",
+      demo_auth_enabled: true,
+      kill_switch_enabled: false,
+      queue_paused: false,
+      is_demonstration_data: true,
+      synthetic_notice: "Synthetic demo data only.",
+      timestamp: new Date().toISOString(),
+    },
+    ...overrides,
+  };
+  vi.spyOn(apiClient, "get").mockImplementation((url) =>
+    Promise.resolve({
+      data: responses[url] ?? [],
+    } as Awaited<ReturnType<typeof apiClient.get>>)
+  );
+}
 
 function renderWithRouter(initialPath = "/") {
   const queryClient = new QueryClient({
@@ -33,101 +93,143 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("CareFlow AI authentication and application routes", () => {
-  it("shows the login page first with all five selectable roles", () => {
+  it("redirects the root to the login page without a session", () => {
     renderWithRouter("/");
 
-    expect(screen.getByRole("heading", { name: "CareFlow AI" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Sign In" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Select Your Role" })).toBeInTheDocument();
-    expect(screen.getByText("Bed Coordinator")).toBeInTheDocument();
-    expect(screen.getByText("Housekeeping Supervisor")).toBeInTheDocument();
-    expect(screen.getByText("Inspector", { selector: "h3" })).toBeInTheDocument();
-    expect(screen.getByText("Operations Admin")).toBeInTheDocument();
-    expect(screen.getByText("Auditor")).toBeInTheDocument();
+    expect(screen.getByText("CareFlow AI")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Role")).toBeInTheDocument();
+    expect(screen.getByLabelText("Username or email")).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toBeInTheDocument();
   });
 
-  it("authenticates a selected demo role and opens the existing dashboard", async () => {
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Offline in unit test"));
-    const user = userEvent.setup();
-    renderWithRouter("/");
+  it.each([
+    ["BED_COORDINATOR", "coordinator", "Maya Patel"],
+    ["HOUSEKEEPING_SUPERVISOR", "housekeeping", "Carlos Rivera"],
+    ["INSPECTOR", "inspector", "Dr. Elena Vance"],
+    ["OPERATIONS_ADMIN", "admin", "Jordan Kim"],
+    ["AUDITOR", "auditor", "Samira Al-Mansoor"],
+  ] as const)(
+    "authenticates the %s role into the overview dashboard",
+    async (role, username, displayName) => {
+      mockOperationalApi();
+      const user = userEvent.setup();
+      renderWithRouter("/");
 
-    await user.click(screen.getByRole("button", { name: /coordinator.*demo123.*Bed Coordinator/i }));
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+      await user.selectOptions(screen.getByLabelText("Role"), role);
+      expect(screen.getByLabelText("Username or email")).toHaveValue(username);
+      expect(screen.getByLabelText("Password")).toHaveValue("demo123");
+      await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    await waitFor(() => {
-      expect(screen.getByText(/DEMONSTRATION DATA — SYNTHETIC ONLY/i)).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: /Bed Management/i })).toBeInTheDocument();
-    });
-
-    expect(window.localStorage.getItem("careflow_auth_token")).toContain("BED_COORDINATOR");
-  });
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "Overview Dashboard" })).toBeInTheDocument();
+        expect(screen.getByRole("link", { name: /Bed Management/i })).toBeInTheDocument();
+      });
+      expect(screen.getByText(displayName)).toBeInTheDocument();
+      expect(window.localStorage.getItem("careflow_auth_token")).toContain(role);
+    }
+  );
 
   it("rejects incorrect credentials and does not enter the application", async () => {
     const user = userEvent.setup();
     renderWithRouter("/login");
 
-    await user.click(screen.getByRole("button", { name: /coordinator.*demo123.*Bed Coordinator/i }));
+    await user.selectOptions(screen.getByLabelText("Role"), "BED_COORDINATOR");
     await user.clear(screen.getByLabelText(/Password/i));
     await user.type(screen.getByLabelText(/Password/i), "wrong-password");
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(await screen.findByText(/Invalid credentials/i)).toBeInTheDocument();
     expect(window.localStorage.getItem("careflow_auth_token")).toBeNull();
   });
 
-  it("starts a cleaning work order from a confirmed vacant bed", async () => {
-    const sampleBed = SYNTHETIC_BEDS.find((bed) => bed.bed_code === "BED-4A-102");
-    if (!sampleBed) throw new Error("Expected synthetic demo bed was not found");
-    const previousCaseId = sampleBed.active_case_id;
-    sampleBed.active_case_id = null;
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Use synthetic preview"));
-    const createEvent = vi.spyOn(apiClient, "post").mockResolvedValue({
+  it.each([
+    "/beds",
+    "/wards",
+    "/agents",
+    "/work-orders",
+    "/inspections",
+    "/exceptions",
+    "/alerts",
+    "/audit-logs",
+    "/connectors",
+    "/demo-scenarios",
+    "/unrecognized-protected-path",
+  ])("blocks unauthenticated direct access to %s", (path) => {
+    renderWithRouter(path);
+
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Primary Navigation" })).not.toBeInTheDocument();
+  });
+
+  it("preserves a valid session on refresh and returns to login after sign-out", async () => {
+    mockOperationalApi();
+    const user = userEvent.setup();
+    const firstRender = renderWithRouter("/");
+
+    await user.selectOptions(screen.getByLabelText("Role"), "AUDITOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Overview Dashboard" })).toBeInTheDocument();
+
+    firstRender.unmount();
+    renderWithRouter("/beds");
+    expect(await screen.findByRole("heading", { name: "Bed Management" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Sign Out" }));
+    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("careflow_auth_token")).toBeNull();
+    expect(window.localStorage.getItem("careflow_user")).toBeNull();
+  });
+
+  it("clears malformed stored sessions before allowing protected access", () => {
+    window.localStorage.setItem("careflow_auth_token", "not-a-valid-session");
+    window.localStorage.setItem(
+      "careflow_user",
+      JSON.stringify({ actor: "demo.auditor@careflow.local", role: "AUDITOR" })
+    );
+
+    renderWithRouter("/beds");
+
+    expect(screen.getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(window.localStorage.getItem("careflow_auth_token")).toBeNull();
+    expect(window.localStorage.getItem("careflow_user")).toBeNull();
+  });
+
+  it("allows the Bed Coordinator to confirm vacancy and routes next step to housekeeping", async () => {
+    mockOperationalApi();
+    const sampleBed = SYNTHETIC_BEDS.find((bed) => bed.occupancy_state === "OCCUPIED" && bed.restriction_status === "NONE");
+    if (!sampleBed) throw new Error("Expected an unrestricted occupied bed");
+    const patch = vi.spyOn(apiClient, "patch").mockResolvedValue({
       data: {
-        duplicate: false,
-        case_id: "case-new",
-        case_number: "HF-DEMO-001",
-        current_state: "PLANNED",
-        exception_type: null,
-        exception_reason: null,
-        work_order_id: "work-order-new",
+        ...sampleBed,
+        occupancy_state: "VACANT",
+        vacancy_confirmed: true,
+        vacancy_confirmed_at: new Date().toISOString(),
       },
     });
-    try {
-      const user = userEvent.setup();
-      renderWithRouter("/");
+    const user = userEvent.setup();
+    renderWithRouter("/");
 
-      await user.click(screen.getByRole("button", { name: /coordinator.*demo123.*Bed Coordinator/i }));
-      await user.click(screen.getByRole("button", { name: "Sign In" }));
-      await user.click(await screen.findByRole("link", { name: /Bed Management/i }));
+    await user.selectOptions(screen.getByLabelText("Role"), "BED_COORDINATOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("link", { name: /Bed Management/i }));
 
-      const bedRow = screen.getByText("BED-4A-102").closest("tr");
-      expect(bedRow).not.toBeNull();
-      await user.click(within(bedRow as HTMLElement).getByRole("button", { name: "Details" }));
-      await user.click(screen.getByRole("button", { name: "Start cleaning" }));
+    const bedRow = screen.getByText(sampleBed.bed_code).closest("tr");
+    expect(bedRow).not.toBeNull();
+    await user.click(within(bedRow as HTMLElement).getByRole("button", { name: "Details" }));
+    await user.click(screen.getByRole("button", { name: "Confirm physical vacancy" }));
 
-      await waitFor(() => {
-        expect(createEvent).toHaveBeenCalledWith(
-          "/events",
-          expect.objectContaining({
-            event_type: "PATIENT_DISCHARGE_CONFIRMED",
-            entity_id: "BED-4A-102",
-            payload: expect.objectContaining({
-              discharge_confirmed: true,
-              physical_vacancy_confirmed: true,
-            }),
-          })
-        );
+    await waitFor(() => {
+      expect(patch).toHaveBeenCalledWith(`/beds/${sampleBed.id}/confirm-vacancy`, {
+        confirmed: true,
       });
-      expect(await screen.findByRole("status")).toHaveTextContent(
-        "Cleaning work order created for BED-4A-102."
-      );
-    } finally {
-      sampleBed.active_case_id = previousCaseId;
-    }
+    });
+    expect(await screen.findByText(/Housekeeping Supervisor creates and assigns/i)).toBeInTheDocument();
   });
 
   it("saves a housekeeping status change through the API", async () => {
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Use synthetic preview"));
+    mockOperationalApi();
     const updateWorkOrder = vi.spyOn(apiClient, "patch").mockResolvedValue({
       data: {
         id: "wo-001",
@@ -149,18 +251,34 @@ describe("CareFlow AI authentication and application routes", () => {
         updated_at: "2026-12-17T10:00:00Z",
       },
     });
+    vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: {
+        ...SYNTHETIC_WORK_ORDERS[0],
+        status: "ASSIGNED",
+        assigned_staff: [
+          {
+            staff_id: "hk-staff-001",
+            staff_name: "Aisha Khan",
+            role: "HOUSEKEEPING_STAFF",
+            assigned_at: "2026-12-17T09:00:00Z",
+            active: true,
+          },
+        ],
+      },
+    });
     const user = userEvent.setup();
     renderWithRouter("/");
 
-    await user.click(
-      screen.getByRole("button", { name: /housekeeping.*demo123.*Housekeeping Supervisor/i })
-    );
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.selectOptions(screen.getByLabelText("Role"), "HOUSEKEEPING_SUPERVISOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("link", { name: /Housekeeping Work Orders/i }));
 
     const orderRow = screen.getByText("WO-2026-042").closest("tr");
     expect(orderRow).not.toBeNull();
     await user.click(within(orderRow as HTMLElement).getByRole("button", { name: "Details" }));
+    await user.type(screen.getByLabelText("Staff ID"), "hk-staff-001");
+    await user.type(screen.getByLabelText("Staff name"), "Aisha Khan");
+    await user.click(screen.getByRole("button", { name: "Assign staff" }));
     await user.click(screen.getByRole("button", { name: "Mark In Progress" }));
 
     await waitFor(() => {
@@ -171,7 +289,7 @@ describe("CareFlow AI authentication and application routes", () => {
   });
 
   it("acknowledges an alert through the backend action", async () => {
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Use synthetic preview"));
+    mockOperationalApi();
     const acknowledge = vi.spyOn(apiClient, "post").mockResolvedValue({
       data: {
         ...SYNTHETIC_ALERTS[0],
@@ -183,10 +301,8 @@ describe("CareFlow AI authentication and application routes", () => {
     const user = userEvent.setup();
     renderWithRouter("/");
 
-    await user.click(
-      screen.getByRole("button", { name: /coordinator.*demo123.*Bed Coordinator/i })
-    );
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.selectOptions(screen.getByLabelText("Role"), "BED_COORDINATOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("link", { name: /Alerts & Notifications/i }));
 
     const alertCard = screen.getByText("SLA Breach Imminent").closest("div.rounded-lg.border");
@@ -199,7 +315,7 @@ describe("CareFlow AI authentication and application routes", () => {
   });
 
   it("resolves an acknowledged alert with required notes", async () => {
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Use synthetic preview"));
+    mockOperationalApi();
     const resolve = vi.spyOn(apiClient, "post").mockResolvedValue({
       data: {
         ...SYNTHETIC_ALERTS[2],
@@ -212,8 +328,8 @@ describe("CareFlow AI authentication and application routes", () => {
     const user = userEvent.setup();
     renderWithRouter("/");
 
-    await user.click(screen.getByRole("button", { name: /inspector.*demo123.*Inspector/i }));
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.selectOptions(screen.getByLabelText("Role"), "INSPECTOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("link", { name: /Alerts & Notifications/i }));
 
     const alertCard = screen.getByText("Pending Inspection Approval").closest("div.rounded-lg.border");
@@ -235,15 +351,13 @@ describe("CareFlow AI authentication and application routes", () => {
   });
 
   it("shows a clear error when the backend rejects an alert action", async () => {
-    vi.spyOn(apiClient, "get").mockRejectedValue(new Error("Use synthetic preview"));
+    mockOperationalApi();
     vi.spyOn(apiClient, "post").mockRejectedValue(new Error("Alert action was rejected."));
     const user = userEvent.setup();
     renderWithRouter("/");
 
-    await user.click(
-      screen.getByRole("button", { name: /coordinator.*demo123.*Bed Coordinator/i })
-    );
-    await user.click(screen.getByRole("button", { name: "Sign In" }));
+    await user.selectOptions(screen.getByLabelText("Role"), "BED_COORDINATOR");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     await user.click(await screen.findByRole("link", { name: /Alerts & Notifications/i }));
 
     const alertCard = screen.getByText("SLA Breach Imminent").closest("div.rounded-lg.border");
@@ -253,5 +367,45 @@ describe("CareFlow AI authentication and application routes", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Alert action failed: Alert action was rejected."
     );
+  });
+
+  it("shows ward management and keeps development scenarios out of normal navigation", async () => {
+    mockOperationalApi();
+    const user = userEvent.setup();
+    renderWithRouter("/");
+
+    await user.selectOptions(screen.getByLabelText("Role"), "OPERATIONS_ADMIN");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByRole("link", { name: /Ward Management/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Demo Scenarios/i })).not.toBeInTheDocument();
+  });
+
+  it("creates a configurable ward type through the ward management API", async () => {
+    mockOperationalApi({
+      "/ward-types": [
+        { id: "type-general", code: "GENERAL", name: "General", active: true },
+      ],
+      "/wards": [],
+    });
+    const createWardType = vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: { id: "type-maternity", code: "MATERNITY", name: "Maternity", active: true },
+    } as Awaited<ReturnType<typeof apiClient.post>>);
+    const user = userEvent.setup();
+    renderWithRouter("/");
+
+    await user.selectOptions(screen.getByLabelText("Role"), "OPERATIONS_ADMIN");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("link", { name: /Ward Management/i }));
+    await user.type(screen.getByLabelText("Ward type code"), "maternity");
+    await user.type(screen.getByLabelText("Ward type name"), "Maternity");
+    await user.click(screen.getByRole("button", { name: "Add type" }));
+
+    await waitFor(() => {
+      expect(createWardType).toHaveBeenCalledWith("/ward-types", {
+        code: "MATERNITY",
+        name: "Maternity",
+      });
+    });
   });
 });

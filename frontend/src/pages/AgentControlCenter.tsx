@@ -11,7 +11,7 @@ import {
   useAgentsQuery,
   useWorkflowCasesQuery,
   useAgentActivityQuery,
-  useResetDemoMutation,
+  useAgentExecutionsQuery,
   useSystemControlsQuery,
   useUpdateSystemControlsMutation,
 } from "@/api/queries";
@@ -34,18 +34,23 @@ const AGENT_STATUS_CONFIG: Record<AgentStatus, { variant: "neutral" | "teal" | "
   IDLE: { variant: "neutral", icon: Clock },
   PROCESSING: { variant: "teal", icon: Activity },
   WAITING_APPROVAL: { variant: "amber", icon: Pause },
+  WAITING_HOUSEKEEPING: { variant: "amber", icon: Pause },
+  ESCALATED: { variant: "amber", icon: AlertTriangle },
   COMPLETED: { variant: "emerald", icon: CheckCircle2 },
   FAILED: { variant: "rose", icon: AlertTriangle },
 };
 
 export function AgentControlCenter() {
   const { user } = useAuth();
-  const { data: agents, isLoading: agentsLoading } = useAgentsQuery();
-  const { data: cases, isLoading: casesLoading } = useWorkflowCasesQuery();
-  const { data: activity, isLoading: activityLoading } = useAgentActivityQuery();
+  const agentsQuery = useAgentsQuery();
+  const casesQuery = useWorkflowCasesQuery();
+  const activityQuery = useAgentActivityQuery();
+  const executionsQuery = useAgentExecutionsQuery();
+  const agents = agentsQuery.data;
+  const cases = casesQuery.data;
+  const activity = activityQuery.data;
   const systemControls = useSystemControlsQuery();
   const updateControls = useUpdateSystemControlsMutation();
-  const resetDemo = useResetDemoMutation();
 
   if (!user) {
     return null;
@@ -54,7 +59,13 @@ export function AgentControlCenter() {
   const canToggleKillSwitch = hasPermission(user.role, "TOGGLE_KILL_SWITCH");
   const canPauseQueue = hasPermission(user.role, "PAUSE_QUEUE");
 
-  if (agentsLoading || casesLoading || activityLoading) {
+  if (
+    agentsQuery.isLoading ||
+    casesQuery.isLoading ||
+    activityQuery.isLoading ||
+    executionsQuery.isLoading ||
+    systemControls.isLoading
+  ) {
     return (
       <div className="space-y-6">
         <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />
@@ -67,13 +78,50 @@ export function AgentControlCenter() {
     );
   }
 
+  if (
+    agentsQuery.isError ||
+    casesQuery.isError ||
+    activityQuery.isError ||
+    executionsQuery.isError ||
+    systemControls.isError
+  ) {
+    return (
+      <Card className="border-rose-200 bg-rose-50/40">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-rose-800">
+            <AlertTriangle className="h-4 w-4" />
+            Unable to load agent operations data
+          </CardTitle>
+          <CardDescription className="text-rose-700">
+            The control center could not read current records from the backend.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              agentsQuery.refetch();
+              casesQuery.refetch();
+              activityQuery.refetch();
+              executionsQuery.refetch();
+              systemControls.refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">AI Agent Control Center</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Inspect the 4-node LangGraph orchestration flow, evidence references, human approval gates, and kill switch controls.
+            Review real LangGraph node runs, human approval gates, and operations controls.
           </p>
         </div>
       </div>
@@ -81,7 +129,7 @@ export function AgentControlCenter() {
       <div className="rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-3 flex items-center gap-2 text-xs text-teal-900">
         <Bot className="h-4 w-4 text-teal-700 shrink-0" />
         <span>
-          <strong>Logical Agents:</strong> These are workflow architecture components, not independent services. AI recommendations are advisory only; deterministic policy authorizes all actions.
+          <strong>LangGraph orchestration:</strong> These persisted workflow runs execute deterministic nodes over existing services. Recommendations are local and advisory; backend policy and human approvals authorize every action. No LLM or live hospital connector is active.
         </span>
       </div>
 
@@ -128,11 +176,88 @@ export function AgentControlCenter() {
         </div>
       </section>
 
+      <Card>
+        <CardHeader>
+          <CardTitle>LangGraph executions</CardTitle>
+          <CardDescription>
+            Actual node progress and decisions, saved with PostgreSQL checkpoints.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {executionsQuery.data && executionsQuery.data.length > 0 ? (
+            <div className="space-y-3">
+              {executionsQuery.data.map((execution) => (
+                <div
+                  key={execution.id}
+                  className="rounded-lg border border-slate-200 bg-slate-50/50 p-4 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900">
+                        {execution.operation.replace(/_/g, " ")}
+                      </span>
+                      {execution.bed_code && <Badge variant="navy">{execution.bed_code}</Badge>}
+                      {execution.current_node && (
+                        <span className="text-xs text-slate-600">
+                          Current node: {execution.current_node.replace(/_/g, " ")}
+                        </span>
+                      )}
+                    </div>
+                    <Badge
+                      variant={
+                        execution.status === "FAILED"
+                          ? "rose"
+                          : execution.status === "WAITING_APPROVAL" ||
+                              execution.status === "WAITING_HOUSEKEEPING" ||
+                              execution.status === "ESCALATED"
+                          ? "amber"
+                          : execution.status === "COMPLETED"
+                          ? "emerald"
+                          : "teal"
+                      }
+                    >
+                      {execution.status.replace(/_/g, " ")}
+                    </Badge>
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    <strong>Completed nodes:</strong>{" "}
+                    {execution.completed_nodes.length
+                      ? execution.completed_nodes.map((node) => node.replace(/_/g, " ")).join(" → ")
+                      : "None"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Started {new Date(execution.started_at).toLocaleString()} · Updated{" "}
+                    {new Date(execution.updated_at).toLocaleString()}
+                  </div>
+                  {execution.decisions.map((decision, index) => (
+                    <div key={`${decision.node}-${index}`} className="text-xs text-slate-700">
+                      <strong>{decision.node.replace(/_/g, " ")}:</strong> {decision.decision}
+                      <span className="ml-2 text-[11px] text-slate-500">
+                        {new Date(decision.timestamp).toLocaleTimeString()}
+                      </span>
+                    </div>
+                  ))}
+                  {execution.error_message && (
+                    <div className="rounded bg-rose-50 border border-rose-200 p-2 text-xs text-rose-700">
+                      {execution.error_message}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
+              No graph executions recorded yet. Start an authorized workflow action to see node activity here.
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader>
-            <CardTitle>Active Workflow Cases</CardTitle>
-            <CardDescription>Current cases progressing through the agent pipeline</CardDescription>
+            <CardTitle>Workflow Cases</CardTitle>
+            <CardDescription>Cases and their current responsibility in the workflow</CardDescription>
           </CardHeader>
           <CardContent>
             {cases && cases.length > 0 ? (
@@ -166,7 +291,7 @@ export function AgentControlCenter() {
               </div>
             ) : (
               <div className="rounded-lg border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
-                No active workflow cases.
+                No workflow cases recorded.
               </div>
             )}
           </CardContent>
@@ -194,6 +319,7 @@ export function AgentControlCenter() {
                             : act.status === "FAILED"
                             ? "rose"
                             : act.status === "WAITING_APPROVAL"
+                            || act.status === "WAITING_HOUSEKEEPING"
                             ? "amber"
                             : "neutral"
                         }
@@ -308,29 +434,6 @@ export function AgentControlCenter() {
               )}
             </div>
           </div>
-          {(canToggleKillSwitch || canPauseQueue) && (
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-              <div>
-                <p className="text-sm font-medium text-slate-900">Repeatable demo data</p>
-                <p className="text-xs text-slate-600">Reset 16 synthetic beds and 4 wards without changing app configuration.</p>
-              </div>
-              {canToggleKillSwitch ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={resetDemo.isPending}
-                  onClick={() => resetDemo.mutate()}
-                >
-                  {resetDemo.isPending ? "Resetting..." : "Reset Demo Data"}
-                </Button>
-              ) : null}
-            </div>
-          )}
-          {resetDemo.isSuccess && (
-            <p role="status" className="mt-3 text-xs text-emerald-700">
-              Demo reset complete: {resetDemo.data.beds} beds across {resetDemo.data.wards} wards.
-            </p>
-          )}
           {updateControls.isError && (
             <p role="alert" className="mt-3 text-xs text-rose-700">
               {updateControls.error.message}

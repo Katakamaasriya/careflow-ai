@@ -31,6 +31,30 @@ def test_alert_acknowledgement_is_persistent_and_audited(client) -> None:
         assert audit.actor_role == "BED_COORDINATOR"
 
 
+def test_acknowledging_critical_alert_does_not_resolve_it(client) -> None:
+    with client.app.state.TestingSession.begin() as db:
+        db.add(
+            Alert(
+                id="critical-alert",
+                severity="CRITICAL",
+                status="NEW",
+                title="Synthetic connector failure",
+                description="The mock bed connector is unavailable.",
+                category="CONNECTOR_FAILURE",
+                related_bed_code="BED-4A-102",
+            )
+        )
+
+    acknowledged = client.post(
+        "/api/v1/alerts/critical-alert/acknowledge",
+        headers=role_headers("OPERATIONS_ADMIN"),
+    )
+
+    assert acknowledged.status_code == 200
+    assert acknowledged.json()["status"] == "ACKNOWLEDGED"
+    assert acknowledged.json()["resolved_at"] is None
+
+
 def test_alert_actions_enforce_role_and_transition_order(client) -> None:
     unauthorized = client.post(
         "/api/v1/alerts/alert-new/acknowledge",

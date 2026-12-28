@@ -11,6 +11,7 @@ const STATE_VARIANT_MAP: Record<
   AWAITING_APPROVAL: "amber",
   EXECUTING: "teal",
   VERIFIED: "emerald",
+  RESOLVED: "neutral",
   ESCALATED: "rose",
   FAILED: "rose",
 };

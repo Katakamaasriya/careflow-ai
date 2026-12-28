@@ -7,13 +7,28 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.connectors.mock_bed_management import set_fault_mode
+from app.core.config import Settings, get_settings
 from app.db.base import Base, get_db
 from app.db.models import Alert, Bed
 from app.main import app
 
 
 @pytest.fixture
-def client() -> Generator[TestClient, None, None]:
+def client(monkeypatch: pytest.MonkeyPatch) -> Generator[TestClient, None, None]:
+    test_settings = Settings(
+        _env_file=None,
+        app_env="test",
+        debug=True,
+        demo_auth_enabled=True,
+        database_url="sqlite://",
+    )
+    get_settings.cache_clear()
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DEBUG", "true")
+    monkeypatch.setenv("DEMO_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DATABASE_URL", "sqlite://")
+    app.dependency_overrides[get_settings] = lambda: test_settings
+
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -108,6 +123,7 @@ def client() -> Generator[TestClient, None, None]:
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+    get_settings.cache_clear()
     del app.state.TestingSession
     engine.dispose()
 

@@ -54,6 +54,8 @@ Every implementation phase, PR, and test suite MUST uphold all 14 safety rules:
 - **Testing**: Pytest + HTTPX (backend), Vitest + React Testing Library (frontend).
 - Do not introduce unnecessary frameworks, paid SaaS dependencies, or unrelated libraries.
 
+**Runtime status:** The backend executes a four-node LangGraph StateGraph that delegates domain changes to the existing deterministic workflow services. PostgreSQL checkpoints and `agent_executions` provide persisted node progress. The default provider is deterministic and advisory; no LLM or real hospital integration is active. The Agent Control Center must not describe simulated integrations as live hospital connections.
+
 ---
 
 ## 4. Development & Delivery Rules
@@ -80,5 +82,5 @@ Before implementing any major phase, agents and contributors MUST:
 
 Workflow cases MUST only use valid transitions across:
 `RECEIVED` → `VALIDATED` → `PLANNED` → `AWAITING_APPROVAL` → `EXECUTING` → `VERIFIED`
-With controlled exception/error transitions to `ESCALATED` and `FAILED`.
+With controlled exception/error transitions to `ESCALATED`, `FAILED`, and human-reviewed terminal `RESOLVED`. A failed inspection returns through corrective cleaning before another inspection; `RESOLVED` never means ready.
 Every state transition must be validated and recorded in the audit log.

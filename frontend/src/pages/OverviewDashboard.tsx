@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
-  Info,
   RefreshCw,
   ShieldAlert,
   Sparkles,
@@ -36,7 +35,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { useAuth } from "@/context/AuthContext";
 
 interface KpiCardConfig {
   label: string;
@@ -47,12 +45,7 @@ interface KpiCardConfig {
 }
 
 export function OverviewDashboard() {
-  const { user } = useAuth();
   const { data, isLoading, isError, isFetching, refetch } = useDashboardSummaryQuery();
-
-  if (!user) {
-    return null;
-  }
 
   if (isLoading) {
     return (
@@ -76,7 +69,7 @@ export function OverviewDashboard() {
             Unable to Load Overview Dashboard
           </CardTitle>
           <CardDescription className="text-rose-700">
-            The synthetic operational summary could not be retrieved. Retry or check backend health.
+            The operational summary could not be retrieved. Retry or check backend health.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -95,14 +88,17 @@ export function OverviewDashboard() {
     {
       label: "Total Beds",
       value: kpis.total_beds,
-      subtext: "Synthetic capacity across 4 wards",
+      subtext:
+        typeof kpis.active_wards === "number"
+          ? `Capacity across ${kpis.active_wards} ${kpis.active_wards === 1 ? "ward" : "wards"}`
+          : "Active bed capacity",
       icon: BedDouble,
       accentClass: "text-slate-700 bg-slate-100",
     },
     {
       label: "Occupied Beds",
       value: kpis.occupied_beds,
-      subtext: "Active synthetic encounters",
+      subtext: "Active encounters",
       icon: UserCheck,
       accentClass: "text-slate-700 bg-slate-100",
     },
@@ -159,14 +155,9 @@ export function OverviewDashboard() {
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
               Overview Dashboard
             </h1>
-            <Badge variant={data.data_source_mode === "live_api" ? "emerald" : "teal"}>
-              {data.data_source_mode === "live_api"
-                ? "Live Backend Metrics"
-                : "Synthetic Preview Dataset"}
-            </Badge>
           </div>
           <p className="mt-1 text-sm text-slate-600">
-            HealthFlow post-discharge bed turnover operations — synthetic demonstration metrics only.
+            HealthFlow post-discharge bed turnover operations and readiness.
           </p>
         </div>
 
@@ -181,21 +172,6 @@ export function OverviewDashboard() {
             Refresh Metrics
           </Button>
         </div>
-      </div>
-
-      {/* Synthetic Data & Persona Scope Callout */}
-      <div className="rounded-xl border border-teal-200 bg-teal-50/60 px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-teal-900">
-        <div className="flex items-start sm:items-center gap-2">
-          <Info className="h-4 w-4 text-teal-700 shrink-0 mt-0.5 sm:mt-0" />
-          <span>
-            <strong>Synthetic Demonstration Only:</strong> All bed counts, timestamps, and workflow
-            events represent simulated hospital operations. Authoritative facts are displayed
-            separately from AI proposals.
-          </span>
-        </div>
-        <span className="text-teal-800 font-medium shrink-0">
-          Active Role: {user.roleLabel}
-        </span>
       </div>
 
       {/* 8 Operational KPI Cards */}
@@ -229,12 +205,12 @@ export function OverviewDashboard() {
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <CardTitle>Bed Turnover Stage Distribution (Synthetic)</CardTitle>
+                <CardTitle>Bed Turnover Stage Distribution</CardTitle>
                 <CardDescription>
-                  Current synthetic beds grouped by operational readiness stage
+                  Beds grouped by operational readiness stage
                 </CardDescription>
               </div>
-              <Badge variant="neutral">16 Beds</Badge>
+              <Badge variant="neutral">{kpis.total_beds} Beds</Badge>
             </div>
           </CardHeader>
           <CardContent>
@@ -272,10 +248,28 @@ export function OverviewDashboard() {
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <CardTitle>Vacancy-to-Ready Latency & SLA (Synthetic)</CardTitle>
+                <CardTitle>Vacancy-to-Ready Latency & SLA</CardTitle>
                 <CardDescription>
-                  Median turnover: {kpis.median_vacancy_to_ready_minutes} min · SLA compliance:{" "}
-                  {kpis.housekeeping_sla_compliance_pct}%
+                  Median turnover:{" "}
+                  {kpis.median_vacancy_to_ready_minutes === null
+                    ? "No verified turnovers yet"
+                    : `${kpis.median_vacancy_to_ready_minutes} min`}{" "}
+                  · SLA compliance:{" "}
+                  {kpis.housekeeping_sla_compliance_pct === null
+                    ? "No completed cleaning jobs yet"
+                    : `${kpis.housekeeping_sla_compliance_pct}%`}
+                  {kpis.median_work_order_latency_minutes !== undefined &&
+                    ` · WO latency: ${
+                      kpis.median_work_order_latency_minutes === null
+                        ? "N/A"
+                        : `${kpis.median_work_order_latency_minutes} min`
+                    }`}
+                  {kpis.bed_state_consistency_pct !== undefined &&
+                    ` · Consistency: ${
+                      kpis.bed_state_consistency_pct === null
+                        ? "N/A"
+                        : `${kpis.bed_state_consistency_pct}%`
+                    }`}
                 </CardDescription>
               </div>
               <Badge variant="emerald">SLA Target ≥ 90%</Badge>
@@ -339,7 +333,7 @@ export function OverviewDashboard() {
         <CardContent>
           {recent_activity.length === 0 ? (
             <div className="rounded-lg border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
-              No synthetic workflow cases recorded yet.
+              No workflow cases recorded yet.
             </div>
           ) : (
             <div className="space-y-3">

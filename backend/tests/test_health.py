@@ -16,3 +16,11 @@ def test_health_endpoint_returns_ok_and_synthetic_notice() -> None:
     assert body["llm_provider"] == "mock"
     assert body["is_demonstration_data"] is True
     assert "SYNTHETIC" in body["synthetic_notice"]
+    assert body["infrastructure"]["api"]["status"] == "healthy"
+    assert body["infrastructure"]["database"]["status"] in ("connected", "unavailable")
+    assert set(body["simulated_connectors"]) >= {
+        "mock_ehr",
+        "mock_bed_management",
+        "mock_housekeeping",
+        "mock_inspection",
+    }

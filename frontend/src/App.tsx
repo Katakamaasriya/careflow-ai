@@ -12,6 +12,7 @@ import { HousekeepingWorkOrders } from "@/pages/HousekeepingWorkOrders";
 import { InspectionApprovals } from "@/pages/InspectionApprovals";
 import { Login } from "@/pages/Login";
 import { OverviewDashboard } from "@/pages/OverviewDashboard";
+import { WardManagement } from "@/pages/WardManagement";
 
 const defaultQueryClient = new QueryClient({
   defaultOptions: {
@@ -33,6 +34,7 @@ function ProtectedRoutes() {
       <Routes>
         <Route path="/" element={<OverviewDashboard />} />
         <Route path="/beds" element={<BedManagement />} />
+        <Route path="/wards" element={<WardManagement />} />
         <Route path="/agents" element={<AgentControlCenter />} />
         <Route path="/work-orders" element={<HousekeepingWorkOrders />} />
         <Route path="/inspections" element={<InspectionApprovals />} />

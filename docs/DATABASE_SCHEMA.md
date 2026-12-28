@@ -5,27 +5,30 @@
 **Primary Keys:** UUID (`uuid.UUID`, PostgreSQL `UUID(as_uuid=True)`)  
 **Timestamps:** UTC `TIMESTAMP WITH TIME ZONE` (`created_at`, `updated_at` on mutable entities)
 
-> **Implementation status:** The local workflow slice currently persists `beds`, `workflow_events`, `workflow_cases`, `work_orders`, `inspections`, `approvals`, `audit_logs`, and `alerts`. Other entities below remain design targets, not implemented tables yet. IDs are UUID-formatted strings in this slice for SQLite test compatibility; PostgreSQL remains the configured runtime database.
+> **Implementation status:** PostgreSQL persists `hospitals`, configurable `ward_types`, `wards`, `beds`, workflow and audit records, alerts, system controls, LangGraph execution history, and development-only scenario history. Migration `d8a4c1e39b2f` created the `hospital-default` record and backfilled existing operational rows without deleting records. Application ORM reads and writes are currently scoped to that default hospital. Hospital ownership is present on operational records, but hospital membership is not yet attached to authenticated users and PostgreSQL row-level security is not configured. Ward types are database records, not a closed enum. LangGraph's PostgreSQL checkpointer creates its checkpoint tables on first use. The ORM uses string keys for SQLite test compatibility. Some fields and entities below remain HLD targets rather than implemented runtime columns.
 
 ---
 
 ## 1. Entity Relationship Overview
 
 ```text
-wards 1──* beds 1──* encounters
-              │
-              ├──* workflow_cases 1──* workflow_events
-              │         │
-              │         ├──* work_orders 1──* housekeeping_assignments
-              │         ├──* inspections 1──* approvals
-              │         └──* audit_logs
-              │
-              └──* connector_logs (linked via correlation_id / case_id)
+hospitals 1──* ward_types
+    │
+    ├──* wards 1──* beds
+    │                 │
+    │                 └──* workflow_cases 1──* workflow_events
+    │
+    └──* operational records (work orders, inspections, alerts, audit, agent runs)
 ```
 
 ---
 
 ## 2. Normalized Table Definitions
+
+### 2.0 `hospitals` and `ward_types`
+`hospitals` owns each configured hospital. Every ward type, ward, bed, and operational/history table has a `hospital_id` foreign key. Existing data is assigned to `hospital-default`. Ward types have a unique `(hospital_id, code)` constraint and can be created or deactivated without changing the ward table schema.
+
+The current demo identity layer has no persistent user or hospital-membership table. The application currently binds every role to `hospital-default`; this is an isolation foundation, not a production multi-hospital identity boundary.
 
 ### 2.1 `wards`
 | Column | Type | Constraints / Notes |
@@ -33,8 +36,16 @@ wards 1──* beds 1──* encounters
 | `id` | `UUID` | PK |
 | `code` | `VARCHAR(32)` | NOT NULL, UNIQUE (e.g., `WARD-MED-4A`) |
 | `name` | `VARCHAR(120)` | NOT NULL |
+| `ward_type` | `VARCHAR(32)` | NOT NULL, code from the hospital's active `ward_types` |
 | `floor` | `VARCHAR(32)` | NOT NULL |
 | `department` | `VARCHAR(80)` | NOT NULL |
+| `hospital_id` | `VARCHAR(36)` | FK → `hospitals.id`; ward codes are unique within a hospital |
+| `building` | `VARCHAR(80)` | NOT NULL, defaults to empty string |
+| `restrictions` | `JSON` | NOT NULL, defaults to an empty list |
+| `bed_code_prefix` | `VARCHAR(24)` | NOT NULL, bed ID prefix used by the ward sequence |
+| `next_bed_number` | `INTEGER` | NOT NULL, next generated bed sequence |
+| `bed_number_width` | `INTEGER` | NOT NULL, sequence padding width |
+| `active` | `BOOLEAN` | NOT NULL; deactivation retains the ward record |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL |
 
@@ -42,8 +53,10 @@ wards 1──* beds 1──* encounters
 | Column | Type | Constraints / Notes |
 |---|---|---|
 | `id` | `UUID` | PK |
-| `bed_code` | `VARCHAR(32)` | NOT NULL, UNIQUE (e.g., `BED-4A-101`) |
+| `bed_code` | `VARCHAR(32)` | NOT NULL, UNIQUE (generated from prefix, ward code, and sequence) |
 | `ward_id` | `UUID` | FK → `wards.id`, NOT NULL, INDEX |
+| `hospital_id` | `VARCHAR(36)` | FK → `hospitals.id` |
+| `active` | `BOOLEAN` | NOT NULL; deactivation preserves bed and workflow history |
 | `room_number` | `VARCHAR(32)` | NOT NULL |
 | `occupancy_state` | `VARCHAR(32)` | NOT NULL (`OCCUPIED`, `VACANT`, `RESERVED`) |
 | `vacancy_confirmed` | `BOOLEAN` | NOT NULL, DEFAULT `false` |
@@ -53,6 +66,7 @@ wards 1──* beds 1──* encounters
 | `cleaning_status` | `VARCHAR(32)` | NOT NULL, DEFAULT `NOT_STARTED` (`NOT_STARTED`, `PENDING`, `IN_PROGRESS`, `COMPLETED`) |
 | `inspection_status` | `VARCHAR(32)` | NOT NULL, DEFAULT `NOT_STARTED` (`NOT_STARTED`, `PENDING`, `APPROVED`, `REJECTED`) |
 | `readiness_status` | `VARCHAR(32)` | NOT NULL, DEFAULT `NOT_READY` (`NOT_READY`, `BLOCKED`, `READY`) |
+| `authoritative_readiness_status` | `VARCHAR(32)` | NOT NULL, DEFAULT `NOT_READY`; stores mock connector state separately from workflow readiness |
 | `last_verified_at` | `TIMESTAMPTZ` | NULL |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL |
@@ -120,7 +134,7 @@ wards 1──* beds 1──* encounters
 | `external_work_order_id` | `VARCHAR(128)` | NULL, UNIQUE |
 | `idempotency_key` | `VARCHAR(128)` | NOT NULL, UNIQUE (prevents duplicate external work orders) |
 | `cleaning_category` | `VARCHAR(48)` | NOT NULL (`STANDARD_TERMINAL`, `ISOLATION_DEEP_CLEAN`, `STAT_TURNOVER`) |
-| `status` | `VARCHAR(32)` | NOT NULL, INDEX (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`, `ESCALATED`) |
+| `status` | `VARCHAR(32)` | NOT NULL, INDEX (`PENDING`, `ASSIGNED`, `IN_PROGRESS`, `COMPLETED`, `REWORK_REQUIRED`) |
 | `sla_due_at` | `TIMESTAMPTZ` | NOT NULL |
 | `sla_status` | `VARCHAR(24)` | NOT NULL (`ON_TRACK`, `AT_RISK`, `BREACHED`) |
 | `started_at` | `TIMESTAMPTZ` | NULL |
@@ -134,12 +148,14 @@ wards 1──* beds 1──* encounters
 | `id` | `UUID` | PK |
 | `work_order_id` | `UUID` | FK → `work_orders.id`, NOT NULL, INDEX |
 | `staff_id` | `VARCHAR(64)` | NOT NULL |
-| `staff_name` | `VARCHAR(120)` | NOT NULL (synthetic staff name) |
+| `staff_name` | `VARCHAR(120)` | NOT NULL; entered by authorized staff, not validated against a staff directory |
 | `role` | `VARCHAR(64)` | NOT NULL |
 | `assigned_at` | `TIMESTAMPTZ` | NOT NULL |
 | `active` | `BOOLEAN` | NOT NULL, DEFAULT `true` |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL |
+
+Assignments are persisted as history; reassigning staff deactivates the previous active assignment rather than erasing it.
 
 ### 2.8 `inspections`
 | Column | Type | Constraints / Notes |
@@ -147,7 +163,7 @@ wards 1──* beds 1──* encounters
 | `id` | `UUID` | PK |
 | `case_id` | `UUID` | FK → `workflow_cases.id`, NOT NULL, INDEX |
 | `bed_id` | `UUID` | FK → `beds.id`, NOT NULL, INDEX |
-| `work_order_id` | `UUID` | FK → `work_orders.id`, NOT NULL, INDEX |
+| `work_order_id` | `UUID` | FK → `work_orders.id`, NOT NULL, INDEX; multiple inspection records are allowed for corrective-cleaning cycles |
 | `inspector_id` | `VARCHAR(64)` | NOT NULL |
 | `inspector_name` | `VARCHAR(120)` | NOT NULL |
 | `checklist_passed` | `BOOLEAN` | NOT NULL |
@@ -224,6 +240,35 @@ wards 1──* beds 1──* encounters
 | `acknowledged_at`, `resolved_at` | `TIMESTAMPTZ` | NULL |
 | `resolution_notes` | `TEXT` | NULL; required when resolving through the API |
 | `created_at`, `updated_at` | `TIMESTAMPTZ` | NOT NULL |
+
+### 2.13 `agent_executions`
+| Column | Type | Constraints / Notes |
+|---|---|---|
+| `id` | `VARCHAR(36)` | PK; one graph invocation |
+| `thread_id` | `VARCHAR(36)` | NOT NULL, UNIQUE; LangGraph checkpoint thread |
+| `operation`, `status` | `VARCHAR` | NOT NULL; requested action and run state |
+| `actor`, `actor_role` | `VARCHAR` | NOT NULL; authenticated demo user and role |
+| `case_id` | `VARCHAR(36)` | NULL, FK → `workflow_cases.id` |
+| `bed_code` | `VARCHAR(32)` | NULL; affected bed identifier |
+| `work_order_id` | `VARCHAR(36)` | NULL, FK → `work_orders.id` |
+| `current_node` | `VARCHAR(64)` | NULL; active or failed graph node |
+| `completed_nodes`, `decisions` | `JSON` | NOT NULL; completed nodes and timestamped advisory decisions |
+| `error_message` | `TEXT` | NULL; surfaced graph failure |
+| `started_at`, `updated_at` | `TIMESTAMPTZ` | NOT NULL |
+| `completed_at` | `TIMESTAMPTZ` | NULL until the graph finishes |
+
+### 2.14 `demo_scenario_executions`
+| Column | Type | Constraints / Notes |
+|---|---|---|
+| `id` | `VARCHAR(36)` | PK |
+| `scenario_key`, `module`, `title` | `VARCHAR` | Scenario catalog identity and display labels |
+| `outcome` | `VARCHAR(24)` | `PASSED` or `FAILED` after actual backend execution |
+| `actor`, `actor_role` | `VARCHAR` | Authenticated demo persona that started the scenario |
+| `expected_result` | `TEXT` | Catalog acceptance outcome |
+| `actual_result` | `JSON` | Observed result and relevant operation evidence |
+| `bed_code` | `VARCHAR(32)` | NULL or affected synthetic bed |
+| `case_id`, `work_order_id` | `VARCHAR(36)` | Nullable foreign keys to linked workflow records |
+| `created_at` | `TIMESTAMPTZ` | Persisted execution time |
 
 ---
 

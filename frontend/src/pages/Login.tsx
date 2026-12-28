@@ -1,17 +1,8 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Navigate } from "react-router-dom";
-import { ShieldCheck, User, Lock, AlertCircle } from "lucide-react";
+import { Activity, AlertCircle, ArrowRight, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { cn } from "@/lib/utils";
 import type { DemoRole } from "@/types/careflow";
 
 const DEMO_CREDENTIALS: Record<DemoRole, { username: string; password: string }> = {
@@ -22,43 +13,36 @@ const DEMO_CREDENTIALS: Record<DemoRole, { username: string; password: string }>
   AUDITOR: { username: "auditor", password: "demo123" },
 };
 
-const ROLE_INFO: Record<
-  DemoRole,
-  { label: string; description: string; icon: string }
-> = {
+const ROLE_INFO: Record<DemoRole, { label: string; description: string }> = {
   BED_COORDINATOR: {
     label: "Bed Coordinator",
-    description: "Monitor turnover pipeline, trigger synthetic events, triage escalations",
-    icon: "🏥",
+    description: "Confirm vacancy and maintain accurate bed occupancy.",
   },
   HOUSEKEEPING_SUPERVISOR: {
     label: "Housekeeping Supervisor",
-    description: "Manage work orders, assign staff, update cleaning progress",
-    icon: "🧹",
+    description: "Assign work orders and coordinate cleaning progress.",
   },
   INSPECTOR: {
     label: "Inspector",
-    description: "Inspect beds, record evidence, and mark inspections as passed or failed",
-    icon: "✓",
+    description: "Record inspection evidence and verify readiness.",
   },
   OPERATIONS_ADMIN: {
     label: "Operations Admin",
-    description: "Manage kill switch, queue pause, and connector fault simulation",
-    icon: "⚙️",
+    description: "Manage authorized operational controls and oversight.",
   },
   AUDITOR: {
     label: "Auditor",
-    description: "Read-only review of audit logs, policy versions, and read-back receipts",
-    icon: "📋",
+    description: "Review operational records and audit history.",
   },
 };
 
+const ROLES = Object.keys(ROLE_INFO) as DemoRole[];
+
 export function Login() {
   const { login, isAuthenticated } = useAuth();
-
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
-  const [selectedRole, setSelectedRole] = useState<DemoRole | null>(null);
+  const [selectedRole, setSelectedRole] = useState<DemoRole | "">("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
@@ -66,239 +50,206 @@ export function Login() {
     return <Navigate to="/" replace />;
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  function handleRoleChange(role: DemoRole | "") {
+    setSelectedRole(role);
+    setError("");
+    if (role) {
+      const credentials = DEMO_CREDENTIALS[role];
+      setUsername(credentials.username);
+      setPassword(credentials.password);
+    }
+  }
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     setError("");
 
-    if (!username.trim() || !password.trim()) {
-      setError("Please enter both username and password");
-      return;
-    }
-
-    if (!selectedRole) {
-      setError("Please select a role");
+    if (!username.trim() || !password || !selectedRole) {
+      setError("Enter your username and password, then choose a role.");
       return;
     }
 
     setIsLoading(true);
-
     try {
-      await login(username, password, selectedRole);
-    } catch (err) {
-      setError("Invalid credentials. Please try again.");
+      await login(username.trim(), password, selectedRole);
+    } catch {
+      setError("Invalid credentials. Please check the selected role and try again.");
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleRoleSelect = (role: DemoRole) => {
-    setSelectedRole(role);
-    setError("");
-  };
-
-  const fillDemoCredentials = (role: DemoRole) => {
-    const creds = DEMO_CREDENTIALS[role];
-    setUsername(creds.username);
-    setPassword(creds.password);
-    setSelectedRole(role);
-    setError("");
-  };
+  }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl">
-        {/* Header */}
-        <div className="text-center mb-8">
-          <div className="flex items-center justify-center gap-3 mb-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-teal-600 text-white shadow-lg">
-              <ShieldCheck className="h-7 w-7" />
+    <main className="min-h-screen bg-slate-950 px-4 py-6 sm:px-8 sm:py-10">
+      <div className="mx-auto grid min-h-[min(760px,calc(100vh-3rem))] w-full max-w-6xl overflow-hidden rounded-3xl bg-white shadow-2xl shadow-slate-950/30 lg:grid-cols-[1.02fr_0.98fr]">
+        <section className="relative flex flex-col justify-between overflow-hidden bg-gradient-to-br from-teal-950 via-teal-900 to-slate-900 p-7 text-white sm:p-10 lg:p-12">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-32 -top-32 h-96 w-96 rounded-full border border-white/10"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-20 -top-20 h-72 w-72 rounded-full border border-white/10"
+          />
+
+          <div className="relative">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-400 text-teal-950 shadow-lg shadow-black/20">
+                <ShieldCheck className="h-7 w-7" aria-hidden="true" />
+              </div>
+              <div>
+                <p className="text-xl font-semibold tracking-tight">CareFlow AI</p>
+                <p className="text-xs font-medium tracking-wide text-teal-200">
+                  HOSPITAL OPERATIONS
+                </p>
+              </div>
             </div>
-            <div className="text-left">
-              <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-                CareFlow AI
+
+            <div className="mt-14 max-w-lg sm:mt-20">
+              <p className="mb-4 inline-flex items-center gap-2 rounded-full border border-teal-100/20 bg-white/5 px-3 py-1.5 text-xs font-medium text-teal-100">
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                Bed turnover coordination
+              </p>
+              <h1 className="text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">
+                Operational clarity, from vacancy to ready.
               </h1>
-              <p className="text-sm text-teal-600 font-medium">
-                HealthFlow Operations Platform
+              <p className="mt-4 max-w-md text-sm leading-6 text-teal-100/80 sm:text-base">
+                Coordinate bed availability, housekeeping, inspections, and readiness
+                verification in one shared workspace.
               </p>
             </div>
           </div>
-          <p className="text-slate-600">
-            Non-clinical hospital workflow automation with synthetic demonstration data
-          </p>
-          <Badge variant="amber" className="mt-3 font-semibold">
-            DEMONSTRATION MODE — SYNTHETIC DATA ONLY
-          </Badge>
-        </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-          {/* Login Form */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-xl">Sign In</CardTitle>
-              <CardDescription>
-                Enter your credentials to access the platform
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="username"
-                    className="block text-sm font-medium text-slate-700 mb-1.5"
-                  >
-                    Username / Email
-                  </label>
-                  <div className="relative">
-                    <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                    <input
-                      id="username"
-                      type="text"
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Enter your username"
-                      className="w-full rounded-lg border border-slate-200 pl-10 pr-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
-                    />
-                  </div>
-                </div>
+          <div className="relative mt-12 border-t border-white/15 pt-5 text-xs leading-5 text-teal-100/70">
+            A non-clinical operations platform. Access to actions depends on your assigned role.
+          </div>
+        </section>
 
-                <div>
-                  <label
-                    htmlFor="password"
-                    className="block text-sm font-medium text-slate-700 mb-1.5"
-                  >
-                    Password
-                  </label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                    <input
-                      id="password"
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter your password"
-                      className="w-full rounded-lg border border-slate-200 pl-10 pr-3 py-2.5 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
-                    />
-                  </div>
-                </div>
+        <section className="flex items-center justify-center px-5 py-9 sm:px-10 sm:py-12 lg:px-14">
+          <div className="w-full max-w-md">
+            <div className="mb-8">
+              <p className="text-sm font-semibold text-teal-700">Welcome back</p>
+              <h2 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">
+                Sign in
+              </h2>
+              <p className="mt-2 text-sm text-slate-600">
+                Use your account details to access the operations workspace.
+              </p>
+            </div>
 
-                {error && (
-                  <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 flex items-start gap-2">
-                    <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-                    <p className="text-sm text-rose-800">{error}</p>
-                  </div>
-                )}
-
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  className="w-full"
-                  disabled={isLoading}
+            <form onSubmit={handleSubmit} className="space-y-5">
+              <div>
+                <label htmlFor="role" className="mb-1.5 block text-sm font-medium text-slate-700">
+                  Role
+                </label>
+                <select
+                  id="role"
+                  required
+                  value={selectedRole}
+                  onChange={(event) => handleRoleChange(event.target.value as DemoRole | "")}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 outline-none transition focus:border-teal-700 focus:ring-4 focus:ring-teal-700/10"
                 >
-                  {isLoading ? "Signing in..." : "Sign In"}
-                </Button>
-              </form>
-
-              <div className="mt-6 pt-6 border-t border-slate-200">
-                <p className="text-xs text-slate-500 text-center mb-3">
-                  Demo Credentials (click to autofill):
-                </p>
-                <div className="grid grid-cols-1 gap-2">
-                  {Object.entries(DEMO_CREDENTIALS).map(([role, creds]) => (
-                    <button
-                      key={role}
-                      type="button"
-                      onClick={() => fillDemoCredentials(role as DemoRole)}
-                      className="text-left text-xs bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg px-3 py-2 transition-colors"
-                    >
-                      <span className="font-medium text-slate-700">
-                        {creds.username}
-                      </span>
-                      <span className="text-slate-400"> / </span>
-                      <span className="text-slate-500">{creds.password}</span>
-                      <span className="text-slate-400 ml-2">({ROLE_INFO[role as DemoRole].label})</span>
-                    </button>
+                  <option value="">Select your role</option>
+                  {ROLES.map((role) => (
+                    <option key={role} value={role}>
+                      {ROLE_INFO[role].label}
+                    </option>
                   ))}
+                </select>
+                {selectedRole && (
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    {ROLE_INFO[selectedRole].description}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="username"
+                  className="mb-1.5 block text-sm font-medium text-slate-700"
+                >
+                  Username or email
+                </label>
+                <div className="relative">
+                  <UserRound
+                    className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="username"
+                    type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    required
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    placeholder="Enter your username or email"
+                    className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-teal-700 focus:ring-4 focus:ring-teal-700/10"
+                  />
                 </div>
               </div>
-            </CardContent>
-          </Card>
 
-          {/* Role Selection */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-xl">Select Your Role</CardTitle>
-              <CardDescription>
-                Select your assigned role. All modules remain visible; actions depend on your permissions.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="space-y-3">
-                {(Object.keys(ROLE_INFO) as DemoRole[]).map((role) => {
-                  const info = ROLE_INFO[role];
-                  const isSelected = selectedRole === role;
-                  return (
-                    <button
-                      key={role}
-                      type="button"
-                      onClick={() => handleRoleSelect(role)}
-                      className={cn(
-                        "w-full text-left rounded-lg border p-4 transition-all",
-                        isSelected
-                          ? "border-teal-600 bg-teal-50 ring-2 ring-teal-600 ring-offset-2"
-                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
-                      )}
-                    >
-                      <div className="flex items-start gap-3">
-                        <div className="text-2xl">{info.icon}</div>
-                        <div className="flex-1">
-                          <h3 className="font-semibold text-slate-900 text-sm">
-                            {info.label}
-                          </h3>
-                          <p className="text-xs text-slate-600 mt-1">
-                            {info.description}
-                          </p>
-                        </div>
-                        {isSelected && (
-                          <div className="h-5 w-5 rounded-full bg-teal-600 flex items-center justify-center">
-                            <svg
-                              className="h-3 w-3 text-white"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                              stroke="currentColor"
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={3}
-                                d="M5 13l4 4L19 7"
-                              />
-                            </svg>
-                          </div>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
+              <div>
+                <label
+                  htmlFor="password"
+                  className="mb-1.5 block text-sm font-medium text-slate-700"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <LockKeyhole
+                    className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    placeholder="Enter your password"
+                    className="w-full rounded-xl border border-slate-300 py-3 pl-10 pr-3.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-teal-700 focus:ring-4 focus:ring-teal-700/10"
+                  />
+                </div>
               </div>
 
-              <div className="mt-6 pt-4 border-t border-slate-200">
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  <strong>Note:</strong> This is a demonstration environment using synthetic
-                  hospital data. All credentials are demo accounts for testing purposes.
-                  Production systems would use enterprise authentication (Azure AD, SSO).
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <p>{error}</p>
+                </div>
+              )}
 
-        {/* Footer */}
-        <div className="mt-8 text-center text-xs text-slate-500">
-          <p>CareFlow AI — HealthFlow MVP v0.1.0</p>
-          <p className="mt-1">© 2026 CareFlow AI. All rights reserved.</p>
-        </div>
+              <Button
+                type="submit"
+                className="w-full rounded-xl py-3 text-sm"
+                disabled={isLoading}
+              >
+                {isLoading ? "Signing in..." : "Continue"}
+                {!isLoading && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
+              </Button>
+            </form>
+
+            <p className="mt-5 text-center text-xs text-slate-500">
+              Select a role to fill local development credentials, or enter credentials manually.
+            </p>
+
+            <div className="mt-8 border-t border-slate-200 pt-5">
+              <p className="text-xs leading-5 text-slate-500">
+                Environment notice: this workspace uses synthetic operational data and simulated
+                hospital integrations. It is not connected to live hospital systems.
+              </p>
+            </div>
+          </div>
+        </section>
       </div>
-    </div>
+      <p className="mx-auto mt-5 max-w-6xl text-center text-xs text-slate-400">
+        CareFlow AI · Hospital Operations
+      </p>
+    </main>
   );
 }

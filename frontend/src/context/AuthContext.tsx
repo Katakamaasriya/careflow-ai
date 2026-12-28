@@ -57,9 +57,39 @@ function readStoredPersona(): DemoPersona | null {
   try {
     const token = window.localStorage.getItem(STORAGE_KEY);
     const rawUser = window.localStorage.getItem(USER_KEY);
-    if (!token || !rawUser) return null;
-    const parsed = JSON.parse(rawUser) as DemoPersona;
-    return DEMO_PERSONAS.find((persona) => persona.role === parsed.role) ?? null;
+    if (!token || !rawUser) {
+      window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.removeItem(USER_KEY);
+      return null;
+    }
+
+    const parsed: unknown = JSON.parse(rawUser);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("role" in parsed) ||
+      !("actor" in parsed) ||
+      typeof parsed.role !== "string" ||
+      typeof parsed.actor !== "string"
+    ) {
+      throw new Error("Stored CareFlow session is invalid.");
+    }
+
+    const persona = DEMO_PERSONAS.find((candidate) => candidate.role === parsed.role);
+    const sessionToken = /^local-demo-session:([^:]+):(\d+)$/.exec(token);
+    const issuedAt = sessionToken ? Number(sessionToken[2]) : NaN;
+    if (
+      !persona ||
+      parsed.actor !== persona.actor ||
+      sessionToken?.[1] !== persona.role ||
+      !Number.isSafeInteger(issuedAt) ||
+      issuedAt <= 0 ||
+      issuedAt > Date.now()
+    ) {
+      throw new Error("Stored CareFlow session is invalid.");
+    }
+
+    return persona;
   } catch {
     window.localStorage.removeItem(STORAGE_KEY);
     window.localStorage.removeItem(USER_KEY);

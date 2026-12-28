@@ -8,8 +8,10 @@ import {
 } from "lucide-react";
 import {
   useConfirmVacancyMutation,
-  useCreateTurnoverMutation,
+  useUpdateBedOccupancyMutation,
+  useUpdateBedRestrictionMutation,
   useBedsQuery,
+  useWardTypesQuery,
   useWardsQuery,
 } from "@/api/queries";
 import { useAuth } from "@/context/AuthContext";
@@ -61,34 +63,39 @@ const READINESS_VARIANT_MAP: Record<ReadinessStatus, "neutral" | "rose" | "emera
 
 export function BedManagement() {
   const { user } = useAuth();
-  const createTurnover = useCreateTurnoverMutation();
   const confirmVacancy = useConfirmVacancyMutation();
+  const updateRestriction = useUpdateBedRestrictionMutation();
+  const updateOccupancy = useUpdateBedOccupancyMutation();
   const wardsQuery = useWardsQuery();
+  const wardTypesQuery = useWardTypesQuery();
   const [searchTerm, setSearchTerm] = useState("");
   const [wardFilter, setWardFilter] = useState<string>("");
   const [wardTypeFilter, setWardTypeFilter] = useState<string>("");
   const [occupancyFilter, setOccupancyFilter] = useState<string>("");
   const [restrictionFilter, setRestrictionFilter] = useState<string>("");
+  const [cleaningFilter, setCleaningFilter] = useState<string>("");
+  const [inspectionFilter, setInspectionFilter] = useState<string>("");
   const [readinessFilter, setReadinessFilter] = useState<string>("");
   const [selectedBed, setSelectedBed] = useState<Bed | null>(null);
   const [actionMessage, setActionMessage] = useState("");
-  const canStartTurnover = user
-    ? hasPermission(user.role, "CREATE_WORK_ORDER")
-    : false;
   const canConfirmVacancy = user
     ? hasPermission(user.role, "CHANGE_BED_OCCUPANCY")
+    : false;
+  const canManageBedStatus = user
+    ? hasPermission(user.role, "MANAGE_RESTRICTIONS") ||
+      hasPermission(user.role, "CHANGE_BED_OCCUPANCY")
     : false;
 
   const { data: beds, isLoading, isError } = useBedsQuery({
     search: searchTerm || undefined,
-    ward_code: wardFilter || undefined,
+    ward_id: wardFilter || undefined,
     ward_type: (wardTypeFilter as WardType) || undefined,
     occupancy_state: (occupancyFilter as OccupancyState) || undefined,
     restriction_status: (restrictionFilter as RestrictionStatus) || undefined,
+    cleaning_status: (cleaningFilter as CleaningStatus) || undefined,
+    inspection_status: (inspectionFilter as InspectionStatus) || undefined,
     readiness_status: (readinessFilter as ReadinessStatus) || undefined,
   });
-
-  const uniqueWards = Array.from(new Set(beds?.map((b) => b.ward_code) || []));
 
   if (isLoading) {
     return (
@@ -112,7 +119,7 @@ export function BedManagement() {
             Unable to Load Bed Data
           </CardTitle>
           <CardDescription className="text-rose-700">
-            The synthetic bed inventory could not be retrieved.
+            The bed inventory could not be retrieved.
           </CardDescription>
         </CardHeader>
       </Card>
@@ -125,7 +132,7 @@ export function BedManagement() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Bed Management</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Track synthetic bed occupancy, vacancy confirmation, restrictions, cleaning, inspection, and readiness.
+            Track bed occupancy, vacancy confirmation, restrictions, cleaning, inspection, and readiness.
           </p>
         </div>
       </div>
@@ -158,21 +165,21 @@ export function BedManagement() {
           {actionMessage}
         </p>
       )}
-      {createTurnover.isError && (
+      {confirmVacancy.isError && (
         <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
-          {createTurnover.error instanceof Error
-            ? createTurnover.error.message
-            : "Could not start bed cleaning. Try again or contact an administrator."}
+          {confirmVacancy.error instanceof Error
+            ? confirmVacancy.error.message
+            : "Could not confirm physical vacancy. Try again or contact an administrator."}
         </p>
       )}
 
       <Card>
         <CardHeader>
           <CardTitle>Filters</CardTitle>
-          <CardDescription>Filter beds by ward, occupancy, restriction, or readiness status</CardDescription>
+          <CardDescription>Filter beds by ward classification, occupancy, restrictions, cleaning, inspection, or readiness.</CardDescription>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8 gap-3">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <input
@@ -189,9 +196,9 @@ export function BedManagement() {
               className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
             >
               <option value="">All Wards</option>
-              {uniqueWards.map((ward) => (
-                <option key={ward} value={ward}>
-                  {ward}
+              {(wardsQuery.data ?? []).filter((ward) => ward.active).map((ward) => (
+                <option key={ward.id} value={ward.id}>
+                  {ward.name} ({ward.code})
                 </option>
               ))}
             </select>
@@ -201,17 +208,16 @@ export function BedManagement() {
               className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
             >
               <option value="">All Ward Types</option>
-              <option value="GENERAL">General Ward</option>
-              <option value="SPECIAL">Special Ward</option>
-              <option value="ICU">ICU</option>
-              <option value="SEMI_PRIVATE">Semi-Private Ward</option>
+              {(wardTypesQuery.data ?? []).filter((wardType) => wardType.active).map((wardType) => (
+                <option key={wardType.id} value={wardType.code}>{wardType.name}</option>
+              ))}
             </select>
             <select
               value={occupancyFilter}
               onChange={(e) => setOccupancyFilter(e.target.value)}
               className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
             >
-              <option value="">All Occupancy</option>
+              <option value="">All Bed Status</option>
               <option value="OCCUPIED">Occupied</option>
               <option value="VACANT">Vacant</option>
               <option value="RESERVED">Reserved</option>
@@ -226,6 +232,28 @@ export function BedManagement() {
               <option value="ISOLATION">Isolation</option>
               <option value="MAINTENANCE">Maintenance</option>
               <option value="CLINICAL_HOLD">Clinical Hold</option>
+            </select>
+            <select
+              value={cleaningFilter}
+              onChange={(e) => setCleaningFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
+            >
+              <option value="">All Cleaning</option>
+              <option value="NOT_STARTED">Not Started</option>
+              <option value="PENDING">Pending</option>
+              <option value="IN_PROGRESS">In Progress</option>
+              <option value="COMPLETED">Completed</option>
+            </select>
+            <select
+              value={inspectionFilter}
+              onChange={(e) => setInspectionFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none focus:ring-1 focus:ring-teal-600"
+            >
+              <option value="">All Inspection</option>
+              <option value="NOT_STARTED">Not Started</option>
+              <option value="PENDING">Pending</option>
+              <option value="APPROVED">Approved</option>
+              <option value="REJECTED">Rejected</option>
             </select>
             <select
               value={readinessFilter}
@@ -246,7 +274,7 @@ export function BedManagement() {
           <div className="flex items-center justify-between">
             <div>
               <CardTitle>Bed Inventory ({beds.length} beds)</CardTitle>
-              <CardDescription>Synthetic demonstration data across 4 wards</CardDescription>
+              <CardDescription>Bed status across all wards</CardDescription>
             </div>
           </div>
         </CardHeader>
@@ -447,6 +475,90 @@ export function BedManagement() {
                 </div>
               )}
 
+              {canManageBedStatus && (
+                <div className="rounded-lg border border-slate-200 p-3 space-y-3">
+                  <p className="text-sm font-medium text-slate-800">Authorized bed status correction</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="text-xs text-slate-600">
+                      Occupancy
+                      <select
+                        className="mt-1 w-full rounded-md border border-slate-300 p-2 text-sm"
+                        value={selectedBed.occupancy_state}
+                        disabled={updateOccupancy.isPending || Boolean(selectedBed.active_case_id)}
+                        onChange={(event) => {
+                          const occupancyState = event.target.value as OccupancyState;
+                          updateOccupancy.mutate(
+                            {
+                              bedId: selectedBed.id,
+                              occupancyState,
+                              vacancyConfirmed:
+                                occupancyState === "VACANT",
+                            },
+                            {
+                              onSuccess: (bed) => {
+                                setSelectedBed(bed);
+                                setActionMessage(`Occupancy updated for ${bed.bed_code}.`);
+                              },
+                            }
+                          );
+                        }}
+                      >
+                        <option value="OCCUPIED">Occupied</option>
+                        <option value="VACANT">Vacant - vacancy confirmed</option>
+                        <option value="RESERVED">Reserved</option>
+                      </select>
+                    </label>
+                    <label className="text-xs text-slate-600">
+                      Restriction
+                      <select
+                        className="mt-1 w-full rounded-md border border-slate-300 p-2 text-sm"
+                        value={selectedBed.restriction_status}
+                        disabled={updateRestriction.isPending}
+                        onChange={(event) => {
+                          const restrictionStatus = event.target.value as RestrictionStatus;
+                          updateRestriction.mutate(
+                            {
+                              bedId: selectedBed.id,
+                              restrictionStatus,
+                              restrictionReason:
+                                restrictionStatus === "NONE"
+                                  ? undefined
+                                  : "Authorized operational restriction",
+                            },
+                            {
+                              onSuccess: (bed) => {
+                                setSelectedBed(bed);
+                                setActionMessage(`Restriction updated for ${bed.bed_code}.`);
+                              },
+                            }
+                          );
+                        }}
+                      >
+                        <option value="NONE">No restriction</option>
+                        <option value="ISOLATION">Isolation</option>
+                        <option value="MAINTENANCE">Maintenance</option>
+                        <option value="CLINICAL_HOLD">Clinical hold</option>
+                      </select>
+                    </label>
+                  </div>
+                  {selectedBed.active_case_id && (
+                    <p className="text-xs text-amber-700">
+                      Occupancy changes are disabled while a turnover case is active.
+                    </p>
+                  )}
+                </div>
+              )}
+              {!canManageBedStatus && (
+                <DisabledButton
+                  requiredPermission={getPermissionLabel("CHANGE_BED_OCCUPANCY")}
+                  requiredRole="Bed Coordinator or Operations Admin"
+                  size="sm"
+                  variant="secondary"
+                >
+                  Authorized bed status correction
+                </DisabledButton>
+              )}
+
               <div className="grid grid-cols-2 gap-4 text-xs text-slate-500">
                 <div>
                   <p className="font-medium">Created</p>
@@ -457,58 +569,35 @@ export function BedManagement() {
                   <p>{new Date(selectedBed.updated_at).toLocaleString()}</p>
                 </div>
               </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <p className="text-xs font-medium text-slate-700 mb-3">Bed turnover stages</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  {[
+                    ["1. Physical vacancy", "Bed Coordinator", selectedBed.vacancy_confirmed],
+                    ["2. Cleaning completed", "Housekeeping Supervisor", selectedBed.cleaning_status === "COMPLETED"],
+                    ["3. Inspection", "Inspector", selectedBed.inspection_status === "APPROVED"],
+                    ["4. Final readiness", "Inspector with safety verification", selectedBed.readiness_status === "READY"],
+                  ].map(([stage, role, complete]) => (
+                    <div key={String(stage)} className="rounded-md bg-slate-50 p-2">
+                      <p className="font-medium text-slate-800">{stage}</p>
+                      <p className="mt-1 text-slate-500">{role}</p>
+                      <Badge variant={complete ? "emerald" : "neutral"} className="mt-1">
+                        {complete ? "Complete" : "Waiting"}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  Inspection approval must also pass the final safety and mock read-back check before READY.
+                </p>
+              </div>
               {selectedBed.vacancy_confirmed &&
                 selectedBed.restriction_status === "NONE" &&
                 !selectedBed.active_case_id && (
-                  <div className="border-t border-slate-200 pt-4">
-                    {canStartTurnover ? (
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={createTurnover.isPending}
-                        onClick={() => {
-                          const now = new Date().toISOString();
-                          createTurnover.mutate(
-                            {
-                              event_id: `evt-${crypto.randomUUID()}`,
-                              source: "mock_bed_mgmt",
-                              event_type: "PATIENT_DISCHARGE_CONFIRMED",
-                              entity_id: selectedBed.bed_code,
-                              occurred_at: now,
-                              schema_version: "1.0",
-                              correlation_id: crypto.randomUUID(),
-                              payload: {
-                                discharge_confirmed: true,
-                                physical_vacancy_confirmed: true,
-                                cleaning_category: "STANDARD_TERMINAL",
-                              },
-                            },
-                            {
-                              onSuccess: (result) => {
-                                setActionMessage(
-                                  result.work_order_id
-                                    ? `Cleaning work order created for ${selectedBed.bed_code}.`
-                                    : result.exception_reason ??
-                                        "Staff review is needed before cleaning can start."
-                                );
-                                setSelectedBed(null);
-                              },
-                            }
-                          );
-                        }}
-                      >
-                        {createTurnover.isPending ? "Starting cleaning..." : "Start cleaning"}
-                      </Button>
-                    ) : (
-                      <DisabledButton
-                        requiredPermission={getPermissionLabel("CREATE_WORK_ORDER")}
-                        requiredRole={getRoleLabel("BED_COORDINATOR")}
-                        size="sm"
-                        variant="primary"
-                      >
-                        Start cleaning
-                      </DisabledButton>
-                    )}
+                  <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-3">
+                    <p className="text-sm font-medium text-teal-900">
+                      Next step: Housekeeping Supervisor creates and assigns the cleaning work order.
+                    </p>
                   </div>
                 )}
             </CardContent>

@@ -1,11 +1,12 @@
 """HTTP endpoints for the synthetic HealthFlow workflow."""
 
 from datetime import UTC, datetime
+from statistics import median
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -14,8 +15,10 @@ from app.core.auth import DemoActor, get_demo_actor, require_roles
 from app.core.config import get_settings
 from app.db.base import get_db
 from app.db.models import (
+    AgentExecution,
     AuditLog,
     Bed,
+    HousekeepingAssignment,
     Inspection,
     SystemControl,
     Ward,
@@ -24,23 +27,24 @@ from app.db.models import (
 )
 from app.db.seed import reset_demo_data
 from app.schemas.workflow import (
+    AgentExecutionResult,
     ApprovalResult,
     BedResult,
     CaseResult,
     EventEnvelope,
     EventResult,
+    ExceptionResolution,
     InspectionCreate,
     InspectionResult,
+    OccupancyUpdate,
+    RestrictionUpdate,
+    WorkOrderAssignmentCreate,
+    WorkOrderCreate,
     WorkOrderResult,
     WorkOrderStatusUpdate,
 )
-from app.services.workflow import (
-    approve_readiness,
-    get_case_or_404,
-    process_event,
-    record_inspection,
-    update_work_order,
-)
+from app.services.agent_orchestration import run_agent_graph
+from app.services.workflow import get_case_or_404, get_policy_version
 
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
@@ -56,7 +60,7 @@ def _bed_result(db: Session, bed: Bed) -> BedResult:
     active_case = db.scalar(
         select(WorkflowCase).where(
             WorkflowCase.bed_code == bed.bed_code,
-            WorkflowCase.current_state.not_in(("VERIFIED", "FAILED")),
+            WorkflowCase.current_state.not_in(("VERIFIED", "FAILED", "RESOLVED")),
         )
     )
     return BedResult(
@@ -67,6 +71,7 @@ def _bed_result(db: Session, bed: Bed) -> BedResult:
         ward_name=bed.ward_name,
         ward_type=bed.ward_type,
         room_number=bed.room_number,
+        active=bed.active,
         occupancy_state=bed.occupancy_state,
         vacancy_confirmed=bed.vacancy_confirmed,
         vacancy_confirmed_at=bed.vacancy_confirmed_at,
@@ -99,7 +104,20 @@ def _work_order_result(db: Session, work_order: WorkOrder) -> WorkOrderResult:
         status=work_order.status,
         sla_due_at=work_order.sla_due_at,
         sla_status=work_order.sla_status,
-        assigned_staff=[],
+        assigned_staff=[
+            {
+                "staff_id": assignment.staff_id,
+                "staff_name": assignment.staff_name,
+                "role": assignment.role,
+                "assigned_at": assignment.assigned_at,
+                "active": assignment.active,
+            }
+            for assignment in db.scalars(
+                select(HousekeepingAssignment)
+                .where(HousekeepingAssignment.work_order_id == work_order.id)
+                .order_by(HousekeepingAssignment.assigned_at.desc())
+            ).all()
+        ],
         started_at=work_order.started_at,
         completed_at=work_order.completed_at,
         created_at=work_order.created_at,
@@ -110,20 +128,37 @@ def _work_order_result(db: Session, work_order: WorkOrder) -> WorkOrderResult:
 @router.get("/beds", response_model=list[BedResult], tags=["beds"])
 def list_beds(
     db: DbSession,
-    _actor: CurrentActor,
+    actor: CurrentActor,
     ward_code: str | None = None,
+    ward_id: str | None = None,
+    ward_type: str | None = None,
     occupancy_state: str | None = None,
     restriction_status: str | None = None,
+    cleaning_status: str | None = None,
+    inspection_status: str | None = None,
     readiness_status: str | None = None,
     search: str | None = None,
+    include_inactive: bool = False,
 ) -> list[BedResult]:
     statement = select(Bed).order_by(Bed.ward_code, Bed.bed_code)
+    if include_inactive and actor.role != "OPERATIONS_ADMIN":
+        raise HTTPException(status_code=403, detail="Only Operations Admin can view inactive beds.")
+    if not include_inactive:
+        statement = statement.where(Bed.active.is_(True))
     if ward_code:
         statement = statement.where(Bed.ward_code == ward_code)
+    if ward_id:
+        statement = statement.where(Bed.ward_id == ward_id)
+    if ward_type:
+        statement = statement.where(Bed.ward_type == ward_type)
     if occupancy_state:
         statement = statement.where(Bed.occupancy_state == occupancy_state)
     if restriction_status:
         statement = statement.where(Bed.restriction_status == restriction_status)
+    if cleaning_status:
+        statement = statement.where(Bed.cleaning_status == cleaning_status)
+    if inspection_status:
+        statement = statement.where(Bed.inspection_status == inspection_status)
     if readiness_status:
         statement = statement.where(Bed.readiness_status == readiness_status)
     if search:
@@ -164,16 +199,89 @@ def list_work_orders(
     return [_work_order_result(db, item) for item in db.scalars(statement).unique().all()]
 
 
+@router.post("/work-orders", response_model=WorkOrderResult, tags=["work orders"])
+def create_work_order(
+    request: WorkOrderCreate,
+    db: DbSession,
+    actor: Annotated[
+        DemoActor,
+        Depends(require_roles("HOUSEKEEPING_SUPERVISOR", "OPERATIONS_ADMIN")),
+    ],
+) -> WorkOrderResult:
+    _, result = run_agent_graph(
+        db,
+        "work_order_create",
+        actor,
+        args={
+            "bed_id": request.bed_id,
+            "cleaning_category": request.cleaning_category,
+            "idempotency_key": request.idempotency_key,
+        },
+    )
+    work_order = db.get(WorkOrder, result["work_order_id"])
+    if work_order is None:
+        raise HTTPException(status_code=500, detail="The created work order could not be loaded.")
+    return _work_order_result(db, work_order)
+
+
+@router.post(
+    "/work-orders/{work_order_id}/assign",
+    response_model=WorkOrderResult,
+    tags=["work orders"],
+)
+def assign_work_order(
+    work_order_id: str,
+    request: WorkOrderAssignmentCreate,
+    db: DbSession,
+    actor: Annotated[
+        DemoActor,
+        Depends(require_roles("HOUSEKEEPING_SUPERVISOR", "OPERATIONS_ADMIN")),
+    ],
+) -> WorkOrderResult:
+    _, result = run_agent_graph(
+        db,
+        "work_order_assign",
+        actor,
+        args={
+            "work_order_id": work_order_id,
+            "staff_id": request.staff_id,
+            "staff_name": request.staff_name,
+        },
+    )
+    work_order = db.get(WorkOrder, result["work_order_id"])
+    if work_order is None:
+        raise HTTPException(status_code=500, detail="The assigned work order could not be loaded.")
+    return _work_order_result(db, work_order)
+
+
 @router.get("/cases", response_model=list[CaseResult], tags=["workflow"])
 def list_cases(db: DbSession, _actor: CurrentActor) -> list[CaseResult]:
     cases = db.scalars(select(WorkflowCase).order_by(WorkflowCase.created_at.desc())).all()
+    bed_codes = {case.bed_code for case in cases}
+    ward_code_by_bed = (
+        dict(
+            db.execute(
+                select(Bed.bed_code, Bed.ward_code).where(Bed.bed_code.in_(bed_codes))
+            ).all()
+        )
+        if bed_codes
+        else {}
+    )
+    current_agent_by_state = {
+        "RECEIVED": "INTAKE_VALIDATION",
+        "VALIDATED": "HOUSEKEEPING",
+        "PLANNED": "HOUSEKEEPING",
+        "AWAITING_APPROVAL": "SAFETY_VERIFICATION",
+        "EXECUTING": "SAFETY_VERIFICATION",
+    }
     return [
         CaseResult(
             id=case.id,
             case_number=case.case_number,
             bed_code=case.bed_code,
+            ward_code=ward_code_by_bed.get(case.bed_code, ""),
             current_state=case.current_state,
-            current_agent=None,
+            current_agent=current_agent_by_state.get(case.current_state),
             requires_human_approval=case.current_state == "AWAITING_APPROVAL",
             exception_type=case.exception_type,
             exception_reason=case.exception_reason,
@@ -186,16 +294,43 @@ def list_cases(db: DbSession, _actor: CurrentActor) -> list[CaseResult]:
 
 @router.post("/events", response_model=EventResult, tags=["workflow"])
 def ingest_event(
-    event: EventEnvelope,
+    raw_event: Annotated[object, Body()],
     db: DbSession,
     actor: Annotated[
         DemoActor,
         Depends(require_roles("BED_COORDINATOR", "OPERATIONS_ADMIN")),
     ],
 ) -> EventResult:
-    case, work_order, duplicate = process_event(db, event, actor)
+    if not isinstance(raw_event, dict):
+        run_agent_graph(
+            db,
+            "invalid_event",
+            actor,
+            validation_error="Event body must be a JSON object.",
+        )
+        raise HTTPException(status_code=422, detail="Event body must be a JSON object.")
+    try:
+        event = EventEnvelope.model_validate(raw_event)
+    except ValidationError as exc:
+        reasons = "; ".join(error["msg"] for error in exc.errors())
+        metadata = {
+            key: str(raw_event[key])
+            for key in ("event_id", "correlation_id", "entity_id")
+            if isinstance(raw_event.get(key), (str, int))
+        }
+        run_agent_graph(
+            db,
+            "invalid_event",
+            actor,
+            validation_error=f"Event validation failed: {reasons}",
+            invalid_event_metadata=metadata,
+        )
+        raise HTTPException(status_code=422, detail=f"Event validation failed: {reasons}") from exc
+    _, result = run_agent_graph(db, "event", actor, event=event)
+    case = get_case_or_404(db, result["case_id"] or "")
+    work_order = db.scalar(select(WorkOrder).where(WorkOrder.case_id == case.id))
     return EventResult(
-        duplicate=duplicate,
+        duplicate=result.get("duplicate", False),
         case_id=case.id,
         case_number=case.case_number,
         current_state=case.current_state,
@@ -219,7 +354,15 @@ def change_work_order_status(
         Depends(require_roles("HOUSEKEEPING_SUPERVISOR", "OPERATIONS_ADMIN")),
     ],
 ) -> WorkOrderResult:
-    work_order = update_work_order(db, work_order_id, update.status, actor)
+    _, result = run_agent_graph(
+        db,
+        "work_order_update",
+        actor,
+        args={"work_order_id": work_order_id, "status": update.status},
+    )
+    work_order = db.get(WorkOrder, result["work_order_id"])
+    if work_order is None:
+        raise HTTPException(status_code=500, detail="The updated work order could not be loaded.")
     return _work_order_result(db, work_order)
 
 
@@ -229,13 +372,23 @@ def submit_inspection(
     db: DbSession,
     actor: Annotated[DemoActor, Depends(require_roles("INSPECTOR", "OPERATIONS_ADMIN"))],
 ) -> dict[str, str | bool | datetime]:
-    record = record_inspection(
+    _, result = run_agent_graph(
         db,
-        inspection.work_order_id,
-        inspection.checklist_passed,
-        inspection.evidence_notes,
+        "inspection",
         actor,
+        args={
+            "work_order_id": inspection.work_order_id,
+            "checklist_passed": inspection.checklist_passed,
+            "evidence_notes": inspection.evidence_notes,
+        },
     )
+    record = db.scalars(
+        select(Inspection)
+        .where(Inspection.work_order_id == result["work_order_id"])
+        .order_by(Inspection.inspected_at.desc())
+    ).first()
+    if record is None:
+        raise HTTPException(status_code=500, detail="The inspection record could not be loaded.")
     return {
         "id": record.id,
         "work_order_id": record.work_order_id,
@@ -267,17 +420,16 @@ def approve_case_readiness(
     db: DbSession,
     actor: Annotated[DemoActor, Depends(require_roles("INSPECTOR", "OPERATIONS_ADMIN"))],
 ) -> ApprovalResult:
-    case, bed, verified = approve_readiness(db, case_id, actor)
-    if not verified:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=case.exception_reason or "Readiness verification did not pass.",
-        )
+    _, result = run_agent_graph(db, "readiness", actor, args={"case_id": case_id})
+    case = get_case_or_404(db, result["case_id"] or case_id)
+    bed = db.scalar(select(Bed).where(Bed.bed_code == case.bed_code))
+    if bed is None:
+        raise HTTPException(status_code=409, detail="The case bed is no longer available.")
     return ApprovalResult(
         case_id=case.id,
         current_state=case.current_state,
         readiness_status=bed.readiness_status,
-        verified=True,
+        verified=bed.readiness_status == "READY",
         verification_message="The bed system confirmed the ready status.",
     )
 
@@ -287,6 +439,8 @@ def simulate_bed_connector(
     request: ConnectorSimulationRequest,
     _actor: Annotated[DemoActor, Depends(require_roles("OPERATIONS_ADMIN"))],
 ) -> dict[str, str]:
+    if not get_settings().debug:
+        raise HTTPException(status_code=404, detail="Development connector controls are disabled.")
     set_fault_mode(request.mode)
     return {"mode": request.mode}
 
@@ -324,8 +478,19 @@ class SystemControlUpdate(BaseModel):
 
 
 @router.get("/wards", tags=["wards"])
-def list_wards(db: DbSession, _actor: CurrentActor) -> list[dict]:
-    wards = db.scalars(select(Ward).order_by(Ward.code)).all()
+def list_wards(
+    db: DbSession,
+    actor: CurrentActor,
+    include_inactive: bool = False,
+) -> list[dict]:
+    if include_inactive and actor.role != "OPERATIONS_ADMIN":
+        raise HTTPException(
+            status_code=403, detail="Only Operations Admin can view inactive wards."
+        )
+    statement = select(Ward).order_by(Ward.code)
+    if not include_inactive:
+        statement = statement.where(Ward.active.is_(True))
+    wards = db.scalars(statement).all()
     return [
         {
             "id": ward.id,
@@ -334,17 +499,47 @@ def list_wards(db: DbSession, _actor: CurrentActor) -> list[dict]:
             "ward_type": ward.ward_type,
             "floor": ward.floor,
             "department": ward.department,
-            "total_beds": db.scalar(select(func.count(Bed.id)).where(Bed.ward_id == ward.id)) or 0,
+            "building": ward.building,
+            "restrictions": ward.restrictions,
+            "bed_code_prefix": ward.bed_code_prefix,
+            "bed_number_width": ward.bed_number_width,
+            "active": ward.active,
+            "total_beds": db.scalar(
+                select(func.count(Bed.id)).where(
+                    Bed.ward_id == ward.id,
+                    Bed.active.is_(True),
+                )
+            )
+            or 0,
             "occupied_beds": db.scalar(
                 select(func.count(Bed.id)).where(
                     Bed.ward_id == ward.id,
+                    Bed.active.is_(True),
                     Bed.occupancy_state == "OCCUPIED",
+                )
+            )
+            or 0,
+            "vacant_beds": db.scalar(
+                select(func.count(Bed.id)).where(
+                    Bed.ward_id == ward.id,
+                    Bed.active.is_(True),
+                    Bed.occupancy_state == "VACANT",
+                    Bed.restriction_status == "NONE",
+                )
+            )
+            or 0,
+            "unavailable_beds": db.scalar(
+                select(func.count(Bed.id)).where(
+                    Bed.ward_id == ward.id,
+                    Bed.active.is_(True),
+                    (Bed.restriction_status != "NONE") | (Bed.occupancy_state == "RESERVED"),
                 )
             )
             or 0,
             "ready_beds": db.scalar(
                 select(func.count(Bed.id)).where(
                     Bed.ward_id == ward.id,
+                    Bed.active.is_(True),
                     Bed.readiness_status == "READY",
                 )
             )
@@ -365,13 +560,30 @@ def confirm_vacancy(
     ],
 ) -> BedResult:
     bed = db.get(Bed, bed_id)
-    if bed is None:
-        raise HTTPException(status_code=404, detail="Bed was not found.")
+    if bed is None or not bed.active:
+        raise HTTPException(status_code=404, detail="Active bed was not found.")
+    active_case = db.scalar(
+        select(WorkflowCase).where(
+            WorkflowCase.bed_code == bed.bed_code,
+            WorkflowCase.current_state.not_in(("VERIFIED", "FAILED", "RESOLVED")),
+        )
+    )
+    if active_case is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Occupancy cannot be corrected while a bed-turnover case is active.",
+        )
     if bed.restriction_status != "NONE":
         raise HTTPException(
             status_code=409,
             detail="A bed restriction must be cleared before vacancy is confirmed.",
         )
+    if bed.occupancy_state != "OCCUPIED" or bed.vacancy_confirmed:
+        raise HTTPException(
+            status_code=409,
+            detail="Only an occupied bed awaiting physical vacancy confirmation can be updated.",
+        )
+    previous_occupancy = bed.occupancy_state
     bed.occupancy_state = "VACANT"
     bed.vacancy_confirmed = True
     bed.vacancy_confirmed_at = datetime.now(UTC)
@@ -391,9 +603,9 @@ def confirm_vacancy(
             actor=actor.actor,
             actor_role=actor.role,
             action="PHYSICAL_VACANCY_CONFIRMED",
-            from_state="OCCUPIED",
+            from_state=previous_occupancy,
             to_state="VACANT",
-            policy_version="healthflow-policy-v1.0.0",
+            policy_version=get_policy_version(),
             details={"bed_code": bed.bed_code, "confirmed": True},
         )
     )
@@ -402,17 +614,133 @@ def confirm_vacancy(
     return _bed_result(db, bed)
 
 
+@router.patch("/beds/{bed_id}/restriction", tags=["beds"])
+def update_bed_restriction(
+    bed_id: str,
+    request: RestrictionUpdate,
+    db: DbSession,
+    actor: Annotated[
+        DemoActor,
+        Depends(require_roles("BED_COORDINATOR", "OPERATIONS_ADMIN")),
+    ],
+) -> BedResult:
+    bed = db.get(Bed, bed_id)
+    if bed is None or not bed.active:
+        raise HTTPException(status_code=404, detail="Active bed was not found.")
+    previous = bed.restriction_status
+    bed.restriction_status = request.restriction_status
+    bed.restriction_reason = (
+        request.restriction_reason.strip()
+        if request.restriction_status != "NONE" and request.restriction_reason
+        else None
+    )
+    if request.restriction_status != "NONE":
+        bed.readiness_status = "BLOCKED"
+        bed.authoritative_readiness_status = "BLOCKED"
+    elif bed.readiness_status == "BLOCKED":
+        bed.readiness_status = "NOT_READY"
+        bed.authoritative_readiness_status = "NOT_READY"
+    db.add(
+        AuditLog(
+            case_id=None,
+            correlation_id=str(uuid4()),
+            actor=actor.actor,
+            actor_role=actor.role,
+            action="BED_RESTRICTION_UPDATED",
+            from_state=previous,
+            to_state=request.restriction_status,
+            policy_version=get_policy_version(),
+            details={
+                "bed_code": bed.bed_code,
+                "restriction_reason": bed.restriction_reason,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(bed)
+    return _bed_result(db, bed)
+
+
+@router.patch("/beds/{bed_id}/occupancy", tags=["beds"])
+def update_bed_occupancy(
+    bed_id: str,
+    request: OccupancyUpdate,
+    db: DbSession,
+    actor: Annotated[
+        DemoActor,
+        Depends(require_roles("BED_COORDINATOR", "OPERATIONS_ADMIN")),
+    ],
+) -> BedResult:
+    bed = db.get(Bed, bed_id)
+    if bed is None or not bed.active:
+        raise HTTPException(status_code=404, detail="Active bed was not found.")
+    active_case = db.scalar(
+        select(WorkflowCase).where(
+            WorkflowCase.bed_code == bed.bed_code,
+            WorkflowCase.current_state.not_in(("VERIFIED", "FAILED", "RESOLVED")),
+        )
+    )
+    if active_case is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Occupancy cannot be corrected while a bed-turnover case is active.",
+        )
+    if request.occupancy_state == "VACANT" and not request.vacancy_confirmed:
+        raise HTTPException(
+            status_code=409,
+            detail="A vacant bed must be marked with confirmed physical vacancy.",
+        )
+    if request.occupancy_state != "VACANT" and request.vacancy_confirmed:
+        raise HTTPException(
+            status_code=409,
+            detail="Vacancy confirmation can only be used for a vacant bed.",
+        )
+    previous = bed.occupancy_state
+    bed.occupancy_state = request.occupancy_state
+    bed.vacancy_confirmed = (
+        request.vacancy_confirmed if request.occupancy_state == "VACANT" else False
+    )
+    bed.vacancy_confirmed_at = (
+        datetime.now(UTC)
+        if request.occupancy_state == "VACANT" and request.vacancy_confirmed
+        else None
+    )
+    db.add(
+        AuditLog(
+            case_id=None,
+            correlation_id=str(uuid4()),
+            actor=actor.actor,
+            actor_role=actor.role,
+            action="BED_OCCUPANCY_UPDATED",
+            from_state=previous,
+            to_state=request.occupancy_state,
+            policy_version=get_policy_version(),
+            details={
+                "bed_code": bed.bed_code,
+                "vacancy_confirmed": bed.vacancy_confirmed,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(bed)
+    return _bed_result(db, bed)
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 @router.get("/dashboard/summary", tags=["dashboard"])
 def dashboard_summary(db: DbSession, _actor: CurrentActor) -> dict:
-    total = db.scalar(select(func.count(Bed.id))) or 0
-    occupied = db.scalar(select(func.count(Bed.id)).where(Bed.occupancy_state == "OCCUPIED")) or 0
-    confirmed = db.scalar(select(func.count(Bed.id)).where(Bed.vacancy_confirmed.is_(True))) or 0
-    pending = db.scalar(select(func.count(Bed.id)).where(Bed.cleaning_status == "PENDING")) or 0
-    cleaning = (
-        db.scalar(select(func.count(Bed.id)).where(Bed.cleaning_status == "IN_PROGRESS")) or 0
-    )
-    awaiting = db.scalar(select(func.count(Bed.id)).where(Bed.inspection_status == "PENDING")) or 0
-    ready = db.scalar(select(func.count(Bed.id)).where(Bed.readiness_status == "READY")) or 0
+    beds = db.scalars(select(Bed).where(Bed.active.is_(True))).all()
+    total = len(beds)
+    occupied = sum(bed.occupancy_state == "OCCUPIED" for bed in beds)
+    confirmed = sum(bed.vacancy_confirmed for bed in beds)
+    pending = sum(bed.cleaning_status == "PENDING" for bed in beds)
+    cleaning = sum(bed.cleaning_status == "IN_PROGRESS" for bed in beds)
+    awaiting = sum(bed.inspection_status == "PENDING" for bed in beds)
+    ready = sum(bed.readiness_status == "READY" for bed in beds)
+    active_wards = db.scalar(select(func.count(Ward.id)).where(Ward.active.is_(True))) or 0
     exceptions = (
         db.scalar(
             select(func.count(WorkflowCase.id)).where(
@@ -424,17 +752,75 @@ def dashboard_summary(db: DbSession, _actor: CurrentActor) -> dict:
     activity = db.scalars(
         select(WorkflowCase).order_by(WorkflowCase.updated_at.desc()).limit(8)
     ).all()
+    turnover_minutes = []
+    for bed in beds:
+        if (
+            bed.readiness_status == "READY"
+            and bed.vacancy_confirmed_at is not None
+            and bed.last_verified_at is not None
+        ):
+            elapsed = (
+                _as_utc(bed.last_verified_at) - _as_utc(bed.vacancy_confirmed_at)
+            ).total_seconds() / 60
+            if elapsed >= 0:
+                turnover_minutes.append(elapsed)
+    all_work_orders = db.scalars(select(WorkOrder)).all()
+    case_created_by_id = {
+        row.id: row.created_at
+        for row in db.execute(select(WorkflowCase.id, WorkflowCase.created_at)).all()
+    }
+    work_order_latencies = []
+    for wo in all_work_orders:
+        case_created_at = case_created_by_id.get(wo.case_id)
+        if case_created_at is not None and wo.created_at is not None:
+            latency = (_as_utc(wo.created_at) - _as_utc(case_created_at)).total_seconds() / 60
+            if latency >= 0:
+                work_order_latencies.append(latency)
+    median_work_order_latency = (
+        round(median(work_order_latencies), 1) if work_order_latencies else None
+    )
+    consistent_beds = sum(
+        bed.readiness_status == bed.authoritative_readiness_status for bed in beds
+    )
+    bed_state_consistency = round(consistent_beds / total * 100, 1) if total > 0 else None
+    completed_with_sla = [
+        item
+        for item in all_work_orders
+        if item.status == "COMPLETED"
+        and item.completed_at is not None
+        and item.sla_due_at is not None
+    ]
+    sla_compliance = (
+        round(
+            sum(
+                _as_utc(item.completed_at) <= _as_utc(item.sla_due_at)
+                for item in completed_with_sla
+            )
+            / len(completed_with_sla)
+            * 100,
+            1,
+        )
+        if completed_with_sla
+        else None
+    )
+    median_turnover = round(median(turnover_minutes), 1) if turnover_minutes else None
+    ward_code_by_bed = {bed.bed_code: bed.ward_code for bed in beds}
     recent = [
         {
             "case_id": case.id,
             "case_number": case.case_number,
             "bed_code": case.bed_code,
-            "ward_code": db.scalar(select(Bed.ward_code).where(Bed.bed_code == case.bed_code))
+            "ward_code": ward_code_by_bed.get(case.bed_code)
+            or db.scalar(select(Bed.ward_code).where(Bed.bed_code == case.bed_code))
             or "",
             "current_state": case.current_state,
-            "current_agent": "Safety & Verification"
-            if case.current_state in ("AWAITING_APPROVAL", "EXECUTING")
-            else "Bed & Resource",
+            "current_agent": (
+                "Safety & Verification"
+                if case.current_state in ("AWAITING_APPROVAL", "EXECUTING")
+                else "Housekeeping Coordination"
+                if case.current_state in ("VALIDATED", "PLANNED")
+                else "Bed & Resource"
+            ),
             "authoritative_fact": case.exception_reason
             or "Authoritative bed and workflow state is recorded.",
             "ai_recommendation": (case.agent_recommendations or {}).get(
@@ -452,9 +838,10 @@ def dashboard_summary(db: DbSession, _actor: CurrentActor) -> dict:
     return {
         "is_demonstration_data": True,
         "data_source_mode": "live_api",
-        "policy_version": "healthflow-policy-v1.0.0",
+        "policy_version": get_policy_version(),
         "kpis": {
             "total_beds": total,
+            "active_wards": active_wards,
             "occupied_beds": occupied,
             "confirmed_vacant_beds": confirmed,
             "cleaning_pending": pending,
@@ -462,8 +849,10 @@ def dashboard_summary(db: DbSession, _actor: CurrentActor) -> dict:
             "awaiting_inspection": awaiting,
             "verified_ready_beds": ready,
             "open_exceptions": exceptions,
-            "median_vacancy_to_ready_minutes": 38,
-            "housekeeping_sla_compliance_pct": 94,
+            "median_vacancy_to_ready_minutes": median_turnover,
+            "median_work_order_latency_minutes": median_work_order_latency,
+            "housekeeping_sla_compliance_pct": sla_compliance,
+            "bed_state_consistency_pct": bed_state_consistency,
         },
         "pipeline_stages": [
             {"stage": "Occupied", "count": occupied},
@@ -473,7 +862,18 @@ def dashboard_summary(db: DbSession, _actor: CurrentActor) -> dict:
             {"stage": "Verified Ready", "count": ready},
             {"stage": "Escalated / Blocked", "count": exceptions},
         ],
-        "turnover_trends": [],
+        "turnover_trends": (
+            [
+                {
+                    "window": "Since demo reset",
+                    "median_minutes": median_turnover,
+                    "sla_compliance_pct": sla_compliance,
+                    "verified_turnovers": len(turnover_minutes),
+                }
+            ]
+            if turnover_minutes and sla_compliance is not None
+            else []
+        ),
         "recent_activity": recent,
     }
 
@@ -503,6 +903,7 @@ def list_exceptions(db: DbSession, _actor: CurrentActor) -> list[dict]:
 @router.post("/exceptions/{case_id}/resolve", tags=["exceptions"])
 def resolve_exception(
     case_id: str,
+    resolution: ExceptionResolution,
     db: DbSession,
     actor: Annotated[
         DemoActor,
@@ -515,10 +916,7 @@ def resolve_exception(
     if case.current_state not in ("ESCALATED", "FAILED"):
         raise HTTPException(status_code=409, detail="This case is not in an exception state.")
     previous = case.current_state
-    case.current_state = "ESCALATED"
-    case.exception_reason = (
-        "Reviewed and safely handed back to staff; no automated readiness action was taken."
-    )
+    case.current_state = "RESOLVED"
     db.add(
         AuditLog(
             case_id=case.id,
@@ -528,8 +926,11 @@ def resolve_exception(
             action="EXCEPTION_RESOLVED",
             from_state=previous,
             to_state=case.current_state,
-            policy_version="healthflow-policy-v1.0.0",
-            details={"manual_reconciliation": "human_reviewed"},
+            policy_version=get_policy_version(),
+            details={
+                "manual_reconciliation": "human_reviewed",
+                "resolution_notes": resolution.resolution_notes.strip(),
+            },
         )
     )
     db.commit()
@@ -539,6 +940,7 @@ def resolve_exception(
         "case_number": case.case_number,
         "current_state": case.current_state,
         "exception_reason": case.exception_reason,
+        "resolution_notes": resolution.resolution_notes.strip(),
     }
 
 
@@ -579,7 +981,7 @@ def update_system_controls(
             action="SYSTEM_CONTROLS_UPDATED",
             from_state=None,
             to_state=None,
-            policy_version="healthflow-policy-v1.0.0",
+            policy_version=get_policy_version(),
             details={
                 "kill_switch_enabled": control.kill_switch_enabled,
                 "queue_paused": control.queue_paused,
@@ -600,7 +1002,10 @@ def reset_demo(
     db: DbSession,
     actor: Annotated[DemoActor, Depends(require_roles("OPERATIONS_ADMIN"))],
 ) -> dict:
+    if not get_settings().debug:
+        raise HTTPException(status_code=404, detail="Development data reset is disabled.")
     reset_demo_data(db)
+    set_fault_mode("healthy")
     db.add(
         AuditLog(
             case_id=None,
@@ -610,7 +1015,7 @@ def reset_demo(
             action="DEMO_DATA_RESET",
             from_state=None,
             to_state=None,
-            policy_version="healthflow-policy-v1.0.0",
+            policy_version=get_policy_version(),
             details={"beds": 16, "wards": 4},
         )
     )
@@ -620,78 +1025,100 @@ def reset_demo(
 
 @router.get("/agents", tags=["agents"])
 def list_agents(db: DbSession, _actor: CurrentActor) -> list[dict]:
-    audit = db.scalars(select(AuditLog).order_by(AuditLog.occurred_at.desc())).all()
-    return [
-        {
-            "name": "event_intake",
-            "display_name": "Event Intake",
-            "status": "IDLE",
-            "cases_processed": len([a for a in audit if "EVENT" in a.action]),
-            "cases_escalated": len([a for a in audit if "VACANCY" in a.action]),
-            "last_active_at": audit[0].occurred_at if audit else None,
-        },
-        {
-            "name": "bed_resource",
-            "display_name": "Bed & Resource Check",
-            "status": "IDLE",
-            "cases_processed": len(
-                [a for a in audit if "RESTRICTION" in a.action or "VACANCY" in a.action]
-            ),
-            "cases_escalated": len([a for a in audit if "RESTRICTION" in a.action]),
-            "last_active_at": audit[0].occurred_at if audit else None,
-        },
-        {
-            "name": "housekeeping",
-            "display_name": "Housekeeping Coordination",
-            "status": "PROCESSING",
-            "cases_processed": db.scalar(select(func.count(WorkOrder.id))) or 0,
-            "cases_escalated": len(
-                [a for a in audit if "WORK_ORDER" in a.action and "FAILED" in a.action]
-            ),
-            "last_active_at": audit[0].occurred_at if audit else None,
-        },
-        {
-            "name": "safety_verification",
-            "display_name": "Safety & Readiness Verification",
-            "status": "WAITING_APPROVAL",
-            "cases_processed": db.scalar(select(func.count(Inspection.id))) or 0,
-            "cases_escalated": db.scalar(
-                select(func.count(WorkflowCase.id)).where(
-                    WorkflowCase.current_state.in_(("ESCALATED", "FAILED"))
-                )
-            )
-            or 0,
-            "last_active_at": audit[0].occurred_at if audit else None,
-        },
-    ]
+    executions = db.scalars(
+        select(AgentExecution).order_by(AgentExecution.started_at.desc()).limit(100)
+    ).all()
+    nodes = (
+        ("intake_validation", "Event Intake"),
+        ("bed_resource", "Bed & Resource Check"),
+        ("housekeeping", "Housekeeping Coordination"),
+        ("safety_verification", "Safety & Readiness Verification"),
+    )
+    results = []
+    for node, display_name in nodes:
+        related = [
+            execution
+            for execution in executions
+            if node in execution.completed_nodes or execution.current_node == node
+        ]
+        latest = related[0] if related else None
+        status_value = (
+            "PROCESSING"
+            if latest and latest.status == "RUNNING" and latest.current_node == node
+            else "FAILED"
+            if latest and latest.status == "FAILED" and latest.current_node == node
+            else "ESCALATED"
+            if latest and latest.status == "ESCALATED"
+            else "WAITING_APPROVAL"
+            if latest and latest.status == "WAITING_APPROVAL" and node == "safety_verification"
+            else "WAITING_HOUSEKEEPING"
+            if latest and latest.status == "WAITING_HOUSEKEEPING" and node == "housekeeping"
+            else "COMPLETED"
+            if latest
+            else "IDLE"
+        )
+        results.append(
+            {
+                "name": node.upper(),
+                "display_name": display_name,
+                "status": status_value,
+                "cases_processed": sum(node in execution.completed_nodes for execution in related),
+                "cases_escalated": sum(
+                    execution.status in ("FAILED", "ESCALATED", "WAITING_HOUSEKEEPING")
+                    for execution in related
+                ),
+                "last_active_at": latest.updated_at if latest else None,
+            }
+        )
+    return results
 
 
 @router.get("/agents/activity", tags=["agents"])
 def agent_activity(db: DbSession, _actor: CurrentActor) -> list[dict]:
-    audit = db.scalars(select(AuditLog).order_by(AuditLog.occurred_at.desc()).limit(50)).all()
-    if not audit:
-        return []
-    return [
-        {
-            "id": str(row.id),
-            "agent_name": "Safety & Verification"
-            if "READINESS" in row.action or "INSPECTION" in row.action
-            else "Event Intake",
-            "action": row.action.replace("_", " ").title(),
-            "status": "FAILED"
-            if "FAILED" in row.action
-            else "WAITING_APPROVAL"
-            if "APPROVAL" in row.action
-            else "COMPLETED",
-            "case_number": db.scalar(
-                select(WorkflowCase.case_number).where(WorkflowCase.id == row.case_id)
+    executions = db.scalars(
+        select(AgentExecution).order_by(AgentExecution.started_at.desc()).limit(50)
+    ).all()
+    activity = []
+    for execution in executions:
+        for index, decision in reversed(list(enumerate(execution.decisions))):
+            node = decision.get("node", "agent")
+            activity.append(
+                {
+                    "id": f"{execution.id}:{node}:{index}",
+                    "agent_name": node.upper(),
+                    "action": decision.get("decision", "Node completed."),
+                    "status": "FAILED"
+                    if execution.status == "FAILED" and execution.current_node == node
+                    else "WAITING_APPROVAL"
+                    if execution.status == "WAITING_APPROVAL"
+                    else "COMPLETED",
+                    "case_number": db.scalar(
+                        select(WorkflowCase.case_number).where(WorkflowCase.id == execution.case_id)
+                    )
+                    if execution.case_id
+                    else None,
+                    "case_id": execution.case_id,
+                    "error_message": execution.error_message
+                    if execution.status == "FAILED" and execution.current_node == node
+                    else None,
+                    "timestamp": decision.get("timestamp", execution.started_at.isoformat()),
+                }
             )
-            if row.case_id
-            else None,
-            "error_message": row.details.get("exception_reason")
-            if isinstance(row.details, dict)
-            else None,
-            "timestamp": row.occurred_at,
-        }
-        for row in audit
-    ]
+            if len(activity) == 50:
+                return activity
+    return activity
+
+
+@router.get(
+    "/agents/executions",
+    response_model=list[AgentExecutionResult],
+    tags=["agents"],
+)
+def agent_executions(
+    db: DbSession,
+    _actor: CurrentActor,
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[AgentExecution]:
+    return db.scalars(
+        select(AgentExecution).order_by(AgentExecution.started_at.desc()).limit(limit)
+    ).all()

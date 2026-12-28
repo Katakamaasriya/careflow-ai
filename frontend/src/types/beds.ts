@@ -3,7 +3,7 @@ export type RestrictionStatus = "NONE" | "ISOLATION" | "MAINTENANCE" | "CLINICAL
 export type CleaningStatus = "NOT_STARTED" | "PENDING" | "IN_PROGRESS" | "COMPLETED";
 export type InspectionStatus = "NOT_STARTED" | "PENDING" | "APPROVED" | "REJECTED";
 export type ReadinessStatus = "NOT_READY" | "BLOCKED" | "READY";
-export type WardType = "GENERAL" | "SPECIAL" | "ICU" | "SEMI_PRIVATE";
+export type WardType = string;
 
 export interface Bed {
   id: string;
@@ -12,6 +12,7 @@ export interface Bed {
   ward_code: string;
   ward_name: string;
   ward_type?: WardType;
+  active?: boolean;
   room_number: string;
   occupancy_state: OccupancyState;
   vacancy_confirmed: boolean;
@@ -30,9 +31,13 @@ export interface Bed {
 
 export interface BedFilters {
   ward_code?: string;
+  ward_id?: string;
   ward_type?: WardType;
   occupancy_state?: OccupancyState;
   restriction_status?: RestrictionStatus;
+  cleaning_status?: CleaningStatus;
+  inspection_status?: InspectionStatus;
   readiness_status?: ReadinessStatus;
   search?: string;
+  include_inactive?: boolean;
 }

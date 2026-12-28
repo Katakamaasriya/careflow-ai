@@ -62,7 +62,10 @@ export function Alerts() {
     category: categoryFilter || undefined,
   });
 
-  const uniqueCategories = Array.from(new Set(alerts?.map((a) => a.category) || []));
+  const { data: allAlerts } = useAlertsQuery();
+  const uniqueCategories = Array.from(
+    new Set((allAlerts ?? alerts)?.map((a) => a.category) || [])
+  );
   const unreadCount = alerts?.filter((a) => a.status === "NEW").length || 0;
   const acknowledgeAlert = useAcknowledgeAlertMutation();
   const resolveAlert = useResolveAlertMutation();
@@ -207,7 +210,7 @@ export function Alerts() {
           <div className="flex items-center justify-between">
             <div>
               <CardTitle>Alerts ({alerts.length})</CardTitle>
-              <CardDescription>Synthetic demonstration alerts</CardDescription>
+              <CardDescription>Operational notifications and safety issues</CardDescription>
             </div>
           </div>
         </CardHeader>

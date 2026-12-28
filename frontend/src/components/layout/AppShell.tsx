@@ -4,6 +4,7 @@ import {
   BedDouble,
   Bell,
   Bot,
+  Building2,
   ClipboardCheck,
   FileSearch,
   LayoutDashboard,
@@ -32,6 +33,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: "/", label: "Overview Dashboard", icon: LayoutDashboard },
   { to: "/beds", label: "Bed Management", icon: BedDouble },
+  { to: "/wards", label: "Ward Management", icon: Building2 },
   { to: "/agents", label: "AI Agent Control Center", icon: Bot },
   { to: "/work-orders", label: "Housekeeping Work Orders", icon: Sparkles },
   { to: "/inspections", label: "Inspection & Approvals", icon: ClipboardCheck },
@@ -53,9 +55,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   const persona = user;
-
-  const demoBannerLabel =
-    import.meta.env.VITE_DEMO_MODE_LABEL?.toString() || "DEMONSTRATION DATA — SYNTHETIC ONLY";
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
@@ -84,7 +83,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div>
               <div className="text-sm font-semibold tracking-tight text-white">CareFlow AI</div>
               <div className="text-[11px] font-medium text-teal-400">
-                HealthFlow Operations MVP
+                Hospital Operations
               </div>
             </div>
           </div>
@@ -140,7 +139,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Persistent Top Safety & Demo Persona Bar */}
+        {/* Persistent top bar */}
+        {health?.is_demonstration_data && health.environment !== "production" && (
+          <div
+            role="status"
+            className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-1.5 text-center text-[11px] font-medium tracking-wide text-amber-900"
+          >
+            {health.synthetic_notice || "DEMONSTRATION DATA — SYNTHETIC ONLY"}
+          </div>
+        )}
         <header className="sticky top-0 z-20 bg-white border-b border-slate-200 px-4 sm:px-6 py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -153,18 +160,14 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Menu className="h-4 w-4" />
               </button>
 
-              <Badge variant="amber" className="font-semibold tracking-wide">
-                {demoBannerLabel}
-              </Badge>
-
               <div className="hidden sm:flex items-center gap-1.5 text-xs">
                 <Activity className="h-3.5 w-3.5 text-slate-400" />
                 {health ? (
                   <Badge variant="emerald">
-                    Backend Online ({health.llm_provider.toUpperCase()} LLM)
+                    Backend + Database {health.infrastructure?.database.status === "connected" ? "Online" : "Degraded"}
                   </Badge>
                 ) : healthError ? (
-                  <Badge variant="neutral">Backend Offline (Synthetic Preview)</Badge>
+                  <Badge variant="neutral">Backend Offline</Badge>
                 ) : (
                   <Badge variant="neutral">Checking Backend…</Badge>
                 )}

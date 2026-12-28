@@ -20,6 +20,7 @@ export type WorkflowState =
   | "AWAITING_APPROVAL"
   | "EXECUTING"
   | "VERIFIED"
+  | "RESOLVED"
   | "ESCALATED"
   | "FAILED";
 
@@ -34,11 +35,24 @@ export interface HealthResponse {
   queue_paused: boolean;
   is_demonstration_data: boolean;
   synthetic_notice: string;
+  infrastructure?: {
+    api: { status: "healthy" | "degraded" | "unavailable"; message: string };
+    database: {
+      status: "connected" | "degraded" | "unavailable";
+      message: string;
+      engine: string;
+    };
+  };
+  simulated_connectors: Record<
+    string,
+    { status: "healthy" | "degraded" | "unavailable"; message: string; configured_mode?: string }
+  >;
   timestamp: string;
 }
 
 export interface DashboardKpis {
   total_beds: number;
+  active_wards?: number;
   occupied_beds: number;
   confirmed_vacant_beds: number;
   cleaning_pending: number;
@@ -46,8 +60,10 @@ export interface DashboardKpis {
   awaiting_inspection: number;
   verified_ready_beds: number;
   open_exceptions: number;
-  median_vacancy_to_ready_minutes: number;
-  housekeeping_sla_compliance_pct: number;
+  median_vacancy_to_ready_minutes: number | null;
+  median_work_order_latency_minutes?: number | null;
+  housekeeping_sla_compliance_pct: number | null;
+  bed_state_consistency_pct?: number | null;
 }
 
 export interface PipelineStageMetric {

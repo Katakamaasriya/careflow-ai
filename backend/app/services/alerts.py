@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import DemoActor
 from app.db.models import Alert, AuditLog
-from app.services.workflow import POLICY_VERSION
+from app.services.workflow import get_policy_version
 
 
 def list_alerts(
@@ -49,7 +49,7 @@ def _record_alert_action(
             action=action,
             from_state=previous_status,
             to_state=alert.status,
-            policy_version=POLICY_VERSION,
+            policy_version=get_policy_version(),
             details={"alert_id": alert.id},
         )
     )

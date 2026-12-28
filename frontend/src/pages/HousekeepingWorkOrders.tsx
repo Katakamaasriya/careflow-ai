@@ -7,7 +7,14 @@ import {
   User,
   Calendar,
 } from "lucide-react";
-import { useUpdateWorkOrderMutation, useWorkOrdersQuery } from "@/api/queries";
+import {
+  useAssignWorkOrderMutation,
+  useBedsQuery,
+  useCreateWorkOrderMutation,
+  useUpdateWorkOrderMutation,
+  useWardsQuery,
+  useWorkOrdersQuery,
+} from "@/api/queries";
 import { useAuth } from "@/context/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,6 +34,7 @@ const STATUS_VARIANT_MAP: Record<WorkOrderStatus, "neutral" | "teal" | "emerald"
   ASSIGNED: "teal",
   IN_PROGRESS: "teal",
   COMPLETED: "emerald",
+  REWORK_REQUIRED: "rose",
   DELAYED: "amber",
   CANCELLED: "rose",
 };
@@ -45,12 +53,19 @@ const CATEGORY_LABELS: Record<CleaningCategory, string> = {
 
 export function HousekeepingWorkOrders() {
   const { user } = useAuth();
+  const createWorkOrder = useCreateWorkOrderMutation();
+  const assignWorkOrder = useAssignWorkOrderMutation();
   const updateWorkOrder = useUpdateWorkOrderMutation();
+  const bedsQuery = useBedsQuery();
+  const wardsQuery = useWardsQuery();
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [slaFilter, setSlaFilter] = useState<string>("");
   const [wardFilter, setWardFilter] = useState<string>("");
   const [selectedWorkOrder, setSelectedWorkOrder] = useState<WorkOrder | null>(null);
+  const [selectedBedId, setSelectedBedId] = useState("");
+  const [selectedStaffId, setSelectedStaffId] = useState("");
+  const [selectedStaffName, setSelectedStaffName] = useState("");
 
   if (!user) {
     return null;
@@ -63,7 +78,19 @@ export function HousekeepingWorkOrders() {
     ward_code: wardFilter || undefined,
   });
 
-  const uniqueWards = Array.from(new Set(workOrders?.map((wo) => wo.ward_code) || []));
+  const uniqueWards = wardsQuery.data
+    ? wardsQuery.data.map((ward) => ward.code)
+    : Array.from(new Set(workOrders?.map((wo) => wo.ward_code) || []));
+  const availableBeds = (bedsQuery.data ?? []).filter(
+    (bed) =>
+      bed.occupancy_state === "VACANT" &&
+      bed.vacancy_confirmed &&
+      bed.restriction_status === "NONE" &&
+      bed.cleaning_status === "NOT_STARTED" &&
+      bed.inspection_status === "NOT_STARTED" &&
+      bed.readiness_status === "NOT_READY" &&
+      !bed.active_case_id
+  );
 
   if (isLoading) {
     return (
@@ -87,13 +114,15 @@ export function HousekeepingWorkOrders() {
             Unable to Load Work Orders
           </CardTitle>
           <CardDescription className="text-rose-700">
-            The synthetic work order data could not be retrieved.
+            Work order information could not be retrieved.
           </CardDescription>
         </CardHeader>
       </Card>
     );
   }
 
+  const canCreateWorkOrder = hasPermission(user.role, "CREATE_WORK_ORDER");
+  const canAssignWorkOrder = hasPermission(user.role, "ASSIGN_WORK_ORDER");
   const canUpdateStatus = hasPermission(user.role, "UPDATE_CLEANING_STATUS");
 
   return (
@@ -114,6 +143,75 @@ export function HousekeepingWorkOrders() {
             : "Could not update this cleaning work order."}
         </p>
       )}
+      {(createWorkOrder.isError || assignWorkOrder.isError) && (
+        <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+          {(createWorkOrder.error ?? assignWorkOrder.error) instanceof Error
+            ? (createWorkOrder.error ?? assignWorkOrder.error)?.message
+            : "Could not save this housekeeping action."}
+        </p>
+      )}
+      {createWorkOrder.isSuccess && (
+        <p role="status" className="rounded-lg border border-teal-200 bg-teal-50 p-3 text-sm text-teal-900">
+          Cleaning work order created. Assign housekeeping staff before starting.
+        </p>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Create a cleaning work order</CardTitle>
+          <CardDescription>
+            Choose a bed only after the Bed Coordinator has confirmed physical vacancy and restrictions are clear.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 sm:flex-row">
+          <select
+            aria-label="Vacant bed for cleaning work order"
+            value={selectedBedId}
+            onChange={(event) => setSelectedBedId(event.target.value)}
+            className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          >
+            <option value="">Select a confirmed vacant bed</option>
+            {availableBeds.map((bed) => (
+              <option key={bed.id} value={bed.id}>
+                {bed.bed_code} · {bed.ward_code}
+              </option>
+            ))}
+          </select>
+          {canCreateWorkOrder ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!selectedBedId || createWorkOrder.isPending || bedsQuery.isLoading}
+              onClick={() =>
+                createWorkOrder.mutate(
+                  {
+                    bed_id: selectedBedId,
+                    cleaning_category: "STANDARD_TERMINAL",
+                    idempotency_key: `hk-${crypto.randomUUID()}`,
+                  },
+                  { onSuccess: () => setSelectedBedId("") }
+                )
+              }
+            >
+              {createWorkOrder.isPending ? "Creating..." : "Create work order"}
+            </Button>
+          ) : (
+            <DisabledButton
+              requiredPermission={getPermissionLabel("CREATE_WORK_ORDER")}
+              requiredRole="Housekeeping Supervisor or Operations Admin"
+              size="sm"
+              variant="primary"
+            >
+              Create work order
+            </DisabledButton>
+          )}
+        </CardContent>
+        {bedsQuery.isError && (
+          <p role="alert" className="px-6 pb-4 text-sm text-rose-700">
+            Could not load beds to create a work order. Check the backend connection.
+          </p>
+        )}
+      </Card>
 
       <Card>
         <CardHeader>
@@ -142,6 +240,7 @@ export function HousekeepingWorkOrders() {
               <option value="ASSIGNED">Assigned</option>
               <option value="IN_PROGRESS">In Progress</option>
               <option value="COMPLETED">Completed</option>
+              <option value="REWORK_REQUIRED">Corrective cleaning required</option>
               <option value="DELAYED">Delayed</option>
               <option value="CANCELLED">Cancelled</option>
             </select>
@@ -176,7 +275,7 @@ export function HousekeepingWorkOrders() {
           <div className="flex items-center justify-between">
             <div>
               <CardTitle>Work Orders ({workOrders.length})</CardTitle>
-              <CardDescription>Synthetic demonstration data</CardDescription>
+              <CardDescription>Assignments, progress, and service-level status</CardDescription>
             </div>
           </div>
         </CardHeader>
@@ -316,13 +415,69 @@ export function HousekeepingWorkOrders() {
                 ) : (
                   <p className="text-sm text-slate-500">No staff assigned</p>
                 )}
+                {(selectedWorkOrder.status === "PENDING" ||
+                  selectedWorkOrder.status === "ASSIGNED" ||
+                  selectedWorkOrder.status === "REWORK_REQUIRED") && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label="Staff ID"
+                      value={selectedStaffId}
+                      onChange={(event) => setSelectedStaffId(event.target.value)}
+                      placeholder="Staff ID"
+                      className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    />
+                    <input
+                      aria-label="Staff name"
+                      value={selectedStaffName}
+                      onChange={(event) => setSelectedStaffName(event.target.value)}
+                      placeholder="Staff name"
+                      className="rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                    />
+                    {canAssignWorkOrder ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!selectedStaffId.trim() || !selectedStaffName.trim() || assignWorkOrder.isPending}
+                        onClick={() => {
+                          assignWorkOrder.mutate(
+                            {
+                              workOrderId: selectedWorkOrder.id,
+                              staff_id: selectedStaffId.trim(),
+                              staff_name: selectedStaffName.trim(),
+                            },
+                            {
+                              onSuccess: (updated) => {
+                                setSelectedWorkOrder(updated);
+                                setSelectedStaffId("");
+                                setSelectedStaffName("");
+                              },
+                            }
+                          );
+                        }}
+                      >
+                        {assignWorkOrder.isPending ? "Assigning..." : "Assign staff"}
+                      </Button>
+                    ) : (
+                      <DisabledButton
+                        requiredPermission={getPermissionLabel("ASSIGN_WORK_ORDER")}
+                        requiredRole="Housekeeping Supervisor or Operations Admin"
+                        size="sm"
+                        variant="secondary"
+                      >
+                        Assign staff
+                      </DisabledButton>
+                    )}
+                  </div>
+                )}
               </div>
 
               {selectedWorkOrder.status !== "COMPLETED" && selectedWorkOrder.status !== "CANCELLED" && (
                 <div className="rounded-lg border border-teal-200 bg-teal-50/60 p-3">
                   <p className="text-xs font-medium text-teal-800 mb-2">Update Status</p>
                   <div className="flex gap-2">
-                    {selectedWorkOrder.status === "PENDING" && (
+                    {(selectedWorkOrder.status === "PENDING" ||
+                      selectedWorkOrder.status === "ASSIGNED" ||
+                      selectedWorkOrder.status === "REWORK_REQUIRED") && (
                       canUpdateStatus ? (
                         <Button
                           size="sm"

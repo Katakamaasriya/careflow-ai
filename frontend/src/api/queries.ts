@@ -1,26 +1,102 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/api/client";
-import { SYNTHETIC_DASHBOARD_SUMMARY } from "@/data/syntheticDashboard";
-import { SYNTHETIC_BEDS } from "@/data/syntheticBeds";
-import { SYNTHETIC_WORK_ORDERS } from "@/data/syntheticWorkOrders";
-import { SYNTHETIC_AGENTS, SYNTHETIC_WORKFLOW_CASES, SYNTHETIC_AGENT_ACTIVITY } from "@/data/syntheticAgents";
-import { SYNTHETIC_ALERTS } from "@/data/syntheticAlerts";
-import type { DashboardSummary, HealthResponse } from "@/types/careflow";
+import type { DashboardSummary, DemoRole, HealthResponse } from "@/types/careflow";
 import type { Bed, BedFilters } from "@/types/beds";
 import type { WorkOrder, WorkOrderFilters } from "@/types/workOrders";
-import type { Agent, WorkflowCase, AgentActivity } from "@/types/agents";
+import type { Agent, WorkflowCase, AgentActivity, AgentExecution } from "@/types/agents";
 import type { Alert, AlertFilters } from "@/types/alerts";
 
 export interface WardSummary {
   id: string;
   code: string;
   name: string;
-  ward_type: "GENERAL" | "SPECIAL" | "ICU" | "SEMI_PRIVATE";
+  ward_type: string;
   floor: string;
   department: string;
+  building: string;
+  restrictions: string[];
+  bed_code_prefix: string;
+  bed_number_width: number;
+  active: boolean;
   total_beds: number;
   occupied_beds: number;
+  vacant_beds: number;
+  unavailable_beds: number;
   ready_beds: number;
+}
+
+export interface WardTypeSummary {
+  id: string;
+  code: string;
+  name: string;
+  active: boolean;
+}
+
+export interface WardInput {
+  code: string;
+  name: string;
+  ward_type: string;
+  floor: string;
+  department: string;
+  building: string;
+  restrictions: string[];
+  bed_code_prefix: string;
+  bed_number_width: number;
+}
+
+export interface BedAdminResult {
+  id: string;
+  bed_code: string;
+  ward_id: string;
+  ward_code: string;
+  ward_name: string;
+  ward_type: string;
+  room_number: string;
+  active: boolean;
+}
+
+export interface DemoScenarioExecution {
+  id: string;
+  scenario_key: string;
+  module: string;
+  title: string;
+  outcome: "PASSED" | "FAILED";
+  actor: string;
+  actor_role: DemoRole;
+  expected_result: string;
+  actual_result: Record<string, unknown>;
+  bed_code: string | null;
+  case_id: string | null;
+  work_order_id: string | null;
+  created_at: string;
+}
+
+export interface DemoScenario {
+  key: string;
+  module: string;
+  title: string;
+  kind: "success" | "exception";
+  roles: DemoRole[];
+  starting_conditions: string;
+  expected_result: string;
+  last_execution: DemoScenarioExecution | null;
+}
+
+export interface DemoScenariosResponse {
+  scenarios: DemoScenario[];
+  executions: DemoScenarioExecution[];
+}
+
+export interface WorkOrderCreateInput {
+  bed_id: string;
+  cleaning_category: WorkOrder["cleaning_category"];
+  idempotency_key: string;
+}
+
+export interface WorkOrderAssignmentInput {
+  workOrderId: string;
+  staff_id: string;
+  staff_name: string;
 }
 
 interface TurnoverEventInput {
@@ -82,9 +158,11 @@ function useRefreshWorkflowData() {
       queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
       queryClient.invalidateQueries({ queryKey: ["inspections"] }),
       queryClient.invalidateQueries({ queryKey: ["wards"] }),
+      queryClient.invalidateQueries({ queryKey: ["ward-types"] }),
       queryClient.invalidateQueries({ queryKey: ["exceptions"] }),
       queryClient.invalidateQueries({ queryKey: ["agents"] }),
       queryClient.invalidateQueries({ queryKey: ["agent-activity"] }),
+      queryClient.invalidateQueries({ queryKey: ["agent-executions"] }),
       queryClient.invalidateQueries({ queryKey: ["audit-logs"] }),
     ]);
 }
@@ -132,6 +210,31 @@ export function useUpdateWorkOrderMutation() {
   });
 }
 
+export function useCreateWorkOrderMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async (request: WorkOrderCreateInput) => {
+      const { data } = await apiClient.post<WorkOrder>("/work-orders", request);
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useAssignWorkOrderMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async ({ workOrderId, staff_id, staff_name }: WorkOrderAssignmentInput) => {
+      const { data } = await apiClient.post<WorkOrder>(
+        `/work-orders/${workOrderId}/assign`,
+        { staff_id, staff_name }
+      );
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
 export function useInspectionsQuery() {
   return useQuery<Inspection[]>({
     queryKey: ["inspections"],
@@ -171,12 +274,8 @@ export function useDashboardSummaryQuery() {
   return useQuery<DashboardSummary>({
     queryKey: ["dashboard-summary"],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<DashboardSummary>("/dashboard/summary");
-        return { ...data, data_source_mode: "live_api" };
-      } catch {
-        return SYNTHETIC_DASHBOARD_SUMMARY;
-      }
+      const { data } = await apiClient.get<DashboardSummary>("/dashboard/summary");
+      return { ...data, data_source_mode: "live_api" };
     },
     staleTime: 15_000,
   });
@@ -186,53 +285,161 @@ export function useBedsQuery(filters?: BedFilters) {
   return useQuery<Bed[]>({
     queryKey: ["beds", filters],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<Bed[]>("/beds", { params: filters });
-        return data;
-      } catch {
-        let filtered = [...SYNTHETIC_BEDS];
-        if (filters?.ward_code) {
-          filtered = filtered.filter((b) => b.ward_code === filters.ward_code);
-        }
-        if (filters?.ward_type) {
-          filtered = filtered.filter(
-            (b) =>
-              (b.ward_type ?? (b.ward_code === "MED-4A" ? "GENERAL" : b.ward_code === "ISO-5D" ? "SPECIAL" : b.ward_code === "ICU-3A" ? "ICU" : "SEMI_PRIVATE")) === filters.ward_type
-          );
-        }
-        if (filters?.occupancy_state) {
-          filtered = filtered.filter((b) => b.occupancy_state === filters.occupancy_state);
-        }
-        if (filters?.restriction_status) {
-          filtered = filtered.filter((b) => b.restriction_status === filters.restriction_status);
-        }
-        if (filters?.readiness_status) {
-          filtered = filtered.filter((b) => b.readiness_status === filters.readiness_status);
-        }
-        if (filters?.search) {
-          const search = filters.search.toLowerCase();
-          filtered = filtered.filter(
-            (b) =>
-              b.bed_code.toLowerCase().includes(search) ||
-              b.ward_code.toLowerCase().includes(search) ||
-              b.room_number.toLowerCase().includes(search)
-          );
-        }
-        return filtered;
-      }
+      const { data } = await apiClient.get<Bed[]>("/beds", { params: filters });
+      return data;
     },
     staleTime: 30_000,
   });
 }
 
-export function useWardsQuery() {
+export function useWardsQuery(includeInactive = false) {
   return useQuery<WardSummary[]>({
-    queryKey: ["wards"],
+    queryKey: ["wards", includeInactive],
     queryFn: async () => {
-      const { data } = await apiClient.get<WardSummary[]>("/wards");
+      const { data } = await apiClient.get<WardSummary[]>("/wards", {
+        params: includeInactive ? { include_inactive: true } : undefined,
+      });
       return data;
     },
     staleTime: 30_000,
+  });
+}
+
+export function useWardTypesQuery(includeInactive = false) {
+  return useQuery<WardTypeSummary[]>({
+    queryKey: ["ward-types", includeInactive],
+    queryFn: async () => {
+      const { data } = await apiClient.get<WardTypeSummary[]>("/ward-types", {
+        params: includeInactive ? { include_inactive: true } : undefined,
+      });
+      return data;
+    },
+    staleTime: 60_000,
+  });
+}
+
+export function useCreateWardMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async (ward: WardInput) => {
+      const { data } = await apiClient.post<WardSummary>("/wards", ward);
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useUpdateWardMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async ({
+      wardId,
+      changes,
+    }: {
+      wardId: string;
+      changes: Partial<WardInput> & { active?: boolean };
+    }) => {
+      const { data } = await apiClient.patch<WardSummary>(`/wards/${wardId}`, changes);
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useCreateWardTypeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { code: string; name: string }) => {
+      const { data } = await apiClient.post<WardTypeSummary>("/ward-types", input);
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["ward-types"] }),
+  });
+}
+
+export function useUpdateWardTypeMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      wardTypeId,
+      name,
+      active,
+    }: {
+      wardTypeId: string;
+      name?: string;
+      active?: boolean;
+    }) => {
+      const { data } = await apiClient.patch<WardTypeSummary>(
+        `/ward-types/${wardTypeId}`,
+        { name, active }
+      );
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["ward-types"] }),
+  });
+}
+
+export function useCreateBedAdminMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async (input: { ward_id: string; room_number: string }) => {
+      const { data } = await apiClient.post<BedAdminResult>("/beds", input);
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useUpdateBedAdminMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async ({
+      bedId,
+      changes,
+    }: {
+      bedId: string;
+      changes: { ward_id?: string; room_number?: string };
+    }) => {
+      const { data } = await apiClient.patch<BedAdminResult>(`/beds/${bedId}`, changes);
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useDeactivateBedMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async (bedId: string) => {
+      const { data } = await apiClient.post<BedAdminResult>(
+        `/beds/${bedId}/deactivate`
+      );
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useDemoScenariosQuery() {
+  return useQuery<DemoScenariosResponse>({
+    queryKey: ["demo-scenarios"],
+    queryFn: async () => {
+      const { data } = await apiClient.get<DemoScenariosResponse>("/demo/scenarios");
+      return data;
+    },
+  });
+}
+
+export function useRunDemoScenarioMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (scenarioKey: string) => {
+      const { data } = await apiClient.post<DemoScenarioExecution>(
+        `/demo/scenarios/${scenarioKey}/run`
+      );
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries(),
   });
 }
 
@@ -249,35 +456,62 @@ export function useConfirmVacancyMutation() {
   });
 }
 
+export function useUpdateBedRestrictionMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async ({
+      bedId,
+      restrictionStatus,
+      restrictionReason,
+    }: {
+      bedId: string;
+      restrictionStatus: "NONE" | "ISOLATION" | "MAINTENANCE" | "CLINICAL_HOLD";
+      restrictionReason?: string;
+    }) => {
+      const { data } = await apiClient.patch<Bed>(
+        `/beds/${bedId}/restriction`,
+        {
+          restriction_status: restrictionStatus,
+          restriction_reason: restrictionReason,
+        }
+      );
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
+export function useUpdateBedOccupancyMutation() {
+  const refresh = useRefreshWorkflowData();
+  return useMutation({
+    mutationFn: async ({
+      bedId,
+      occupancyState,
+      vacancyConfirmed,
+    }: {
+      bedId: string;
+      occupancyState: "OCCUPIED" | "VACANT" | "RESERVED";
+      vacancyConfirmed: boolean;
+    }) => {
+      const { data } = await apiClient.patch<Bed>(
+        `/beds/${bedId}/occupancy`,
+        {
+          occupancy_state: occupancyState,
+          vacancy_confirmed: vacancyConfirmed,
+        }
+      );
+      return data;
+    },
+    onSuccess: refresh,
+  });
+}
+
 export function useWorkOrdersQuery(filters?: WorkOrderFilters) {
   return useQuery<WorkOrder[]>({
     queryKey: ["work-orders", filters],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<WorkOrder[]>("/work-orders", { params: filters });
-        return data;
-      } catch {
-        let filtered = [...SYNTHETIC_WORK_ORDERS];
-        if (filters?.status) {
-          filtered = filtered.filter((wo) => wo.status === filters.status);
-        }
-        if (filters?.ward_code) {
-          filtered = filtered.filter((wo) => wo.ward_code === filters.ward_code);
-        }
-        if (filters?.sla_status) {
-          filtered = filtered.filter((wo) => wo.sla_status === filters.sla_status);
-        }
-        if (filters?.search) {
-          const search = filters.search.toLowerCase();
-          filtered = filtered.filter(
-            (wo) =>
-              wo.work_order_code.toLowerCase().includes(search) ||
-              wo.bed_code.toLowerCase().includes(search) ||
-              wo.case_number.toLowerCase().includes(search)
-          );
-        }
-        return filtered;
-      }
+      const { data } = await apiClient.get<WorkOrder[]>("/work-orders", { params: filters });
+      return data;
     },
     staleTime: 30_000,
   });
@@ -287,12 +521,8 @@ export function useAgentsQuery() {
   return useQuery<Agent[]>({
     queryKey: ["agents"],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<Agent[]>("/agents");
-        return data;
-      } catch {
-        return SYNTHETIC_AGENTS;
-      }
+      const { data } = await apiClient.get<Agent[]>("/agents");
+      return data;
     },
     staleTime: 30_000,
   });
@@ -302,12 +532,8 @@ export function useWorkflowCasesQuery() {
   return useQuery<WorkflowCase[]>({
     queryKey: ["workflow-cases"],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<WorkflowCase[]>("/cases");
-        return data;
-      } catch {
-        return SYNTHETIC_WORKFLOW_CASES;
-      }
+      const { data } = await apiClient.get<WorkflowCase[]>("/cases");
+      return data;
     },
     staleTime: 30_000,
   });
@@ -317,14 +543,22 @@ export function useAgentActivityQuery() {
   return useQuery<AgentActivity[]>({
     queryKey: ["agent-activity"],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<AgentActivity[]>("/agents/activity");
-        return data;
-      } catch {
-        return SYNTHETIC_AGENT_ACTIVITY;
-      }
+      const { data } = await apiClient.get<AgentActivity[]>("/agents/activity");
+      return data;
     },
     staleTime: 30_000,
+  });
+}
+
+export function useAgentExecutionsQuery() {
+  return useQuery<AgentExecution[]>({
+    queryKey: ["agent-executions"],
+    queryFn: async () => {
+      const { data } = await apiClient.get<AgentExecution[]>("/agents/executions");
+      return data;
+    },
+    staleTime: 5_000,
+    refetchInterval: 10_000,
   });
 }
 
@@ -332,31 +566,8 @@ export function useAlertsQuery(filters?: AlertFilters) {
   return useQuery<Alert[]>({
     queryKey: ["alerts", filters],
     queryFn: async () => {
-      try {
-        const { data } = await apiClient.get<Alert[]>("/alerts", { params: filters });
-        return data;
-      } catch {
-        let filtered = [...SYNTHETIC_ALERTS];
-        if (filters?.severity) {
-          filtered = filtered.filter((a) => a.severity === filters.severity);
-        }
-        if (filters?.status) {
-          filtered = filtered.filter((a) => a.status === filters.status);
-        }
-        if (filters?.category) {
-          filtered = filtered.filter((a) => a.category === filters.category);
-        }
-        if (filters?.search) {
-          const search = filters.search.toLowerCase();
-          filtered = filtered.filter(
-            (a) =>
-              a.title.toLowerCase().includes(search) ||
-              a.description.toLowerCase().includes(search) ||
-              (a.related_bed_code && a.related_bed_code.toLowerCase().includes(search))
-          );
-        }
-        return filtered;
-      }
+      const { data } = await apiClient.get<Alert[]>("/alerts", { params: filters });
+      return data;
     },
     staleTime: 30_000,
   });
@@ -443,9 +654,16 @@ export function useExceptionsQuery() {
 export function useResolveExceptionMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (caseId: string) => {
+    mutationFn: async ({
+      caseId,
+      resolutionNotes,
+    }: {
+      caseId: string;
+      resolutionNotes: string;
+    }) => {
       const { data } = await apiClient.post<{ id: string }>(
-        `/exceptions/${caseId}/resolve`
+        `/exceptions/${caseId}/resolve`,
+        { resolution_notes: resolutionNotes }
       );
       return data;
     },

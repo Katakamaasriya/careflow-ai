@@ -12,6 +12,7 @@ export type Permission =
   | "ACKNOWLEDGE_ALERT"
   | "ASSIGN_ALERT"
   | "RESOLVE_ALERT"
+  | "RESOLVE_EXCEPTION"
   | "MODIFY_RECORDS"
   | "TOGGLE_KILL_SWITCH"
   | "PAUSE_QUEUE";
@@ -20,13 +21,13 @@ const ROLE_PERMISSIONS: Record<DemoRole, Set<Permission>> = {
   BED_COORDINATOR: new Set([
     "CHANGE_BED_OCCUPANCY",
     "MANAGE_RESTRICTIONS",
-    "CREATE_WORK_ORDER",
-    "ASSIGN_WORK_ORDER",
     "ACKNOWLEDGE_ALERT",
     "ASSIGN_ALERT",
     "MODIFY_RECORDS",
   ]),
   HOUSEKEEPING_SUPERVISOR: new Set([
+    "CREATE_WORK_ORDER",
+    "ASSIGN_WORK_ORDER",
     "UPDATE_CLEANING_STATUS",
     "ACKNOWLEDGE_ALERT",
     "ASSIGN_ALERT",
@@ -36,6 +37,7 @@ const ROLE_PERMISSIONS: Record<DemoRole, Set<Permission>> = {
     "APPROVE_INSPECTION",
     "ACKNOWLEDGE_ALERT",
     "RESOLVE_ALERT",
+    "RESOLVE_EXCEPTION",
   ]),
   OPERATIONS_ADMIN: new Set([
     "CHANGE_BED_OCCUPANCY",
@@ -49,6 +51,7 @@ const ROLE_PERMISSIONS: Record<DemoRole, Set<Permission>> = {
     "ACKNOWLEDGE_ALERT",
     "ASSIGN_ALERT",
     "RESOLVE_ALERT",
+    "RESOLVE_EXCEPTION",
     "MODIFY_RECORDS",
     "TOGGLE_KILL_SWITCH",
     "PAUSE_QUEUE",
@@ -68,6 +71,7 @@ const PERMISSION_LABELS: Record<Permission, string> = {
   ACKNOWLEDGE_ALERT: "Acknowledge alerts",
   ASSIGN_ALERT: "Assign alerts",
   RESOLVE_ALERT: "Resolve alerts",
+  RESOLVE_EXCEPTION: "Record staff review and close exceptions",
   MODIFY_RECORDS: "Modify operational records",
   TOGGLE_KILL_SWITCH: "Toggle kill switch",
   PAUSE_QUEUE: "Pause queue",
